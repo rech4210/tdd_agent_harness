@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" role="img" aria-label="기능 하나의 흐름. 사람이 정하고, AI가 테스트를 쓰고, 사람이 승인하면 잠기고, AI가 만들고, 하네스가 검사하고, 새 AI 세션이 검토하고, 사람이 병합한다. 검사에 실패하면 만들기로 돌아간다." font-family="'Noto Sans KR','Apple SD Gothic Neo','Malgun Gothic','Segoe UI',system-ui,sans-serif">
+<defs><linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1b1828"/><stop offset=".65" stop-color="#33264a"/><stop offset="1" stop-color="#6b3a58"/></linearGradient>
+<marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#fff6e6"/></marker>
+<marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#ff8a9f"/></marker></defs>
+<rect width="1200" height="560" rx="20" fill="url(#b)"/>
+<path d="M30 188H1170M30 348H1170" stroke="#fff" stroke-opacity=".16"/>
+<text x="30" y="122" font-size="21" font-weight="700" fill="#cfc3e2">사람</text>
+<text x="30" y="282" font-size="21" font-weight="700" fill="#cfc3e2">AI</text>
+<text x="30" y="442" font-size="21" font-weight="700" fill="#cfc3e2">하네스</text>
+<rect x="120" y="68" width="158" height="94" rx="13" fill="#ffd34d"/><g fill="#221d33" text-anchor="middle"><text x="199.0" y="109" font-size="22" font-weight="700">1. 정하기</text><text x="199.0" y="138" font-size="17">무엇을, 어디까지</text></g>
+<rect x="284" y="228" width="158" height="94" rx="13" fill="#27d3b0"/><g fill="#221d33" text-anchor="middle"><text x="363.0" y="269" font-size="22" font-weight="700">2. 테스트</text><text x="363.0" y="298" font-size="17">먼저 실패하게</text></g>
+<rect x="448" y="68" width="158" height="94" rx="13" fill="#ffd34d"/><g fill="#221d33" text-anchor="middle"><text x="527.0" y="109" font-size="22" font-weight="700">3. 승인</text><text x="527.0" y="138" font-size="17">읽고 확인하기</text></g>
+<rect x="448" y="388" width="158" height="94" rx="13" fill="#fff6e6"/><g fill="#221d33" text-anchor="middle"><text x="527.0" y="429" font-size="22" font-weight="700">잠금</text><text x="527.0" y="458" font-size="17">고치면 걸림</text></g>
+<rect x="612" y="228" width="158" height="94" rx="13" fill="#27d3b0"/><g fill="#221d33" text-anchor="middle"><text x="691.0" y="269" font-size="22" font-weight="700">4. 만들기</text><text x="691.0" y="298" font-size="17">승인한 테스트로</text></g>
+<rect x="776" y="388" width="158" height="94" rx="13" fill="#fff6e6"/><g fill="#221d33" text-anchor="middle"><text x="855.0" y="429" font-size="22" font-weight="700">5. 검사</text><text x="855.0" y="458" font-size="17">AI 밖에서 판정</text></g>
+<rect x="850" y="228" width="158" height="94" rx="13" fill="#b3a4ff"/><g fill="#221d33" text-anchor="middle"><text x="929.0" y="269" font-size="22" font-weight="700">6. 검토</text><text x="929.0" y="298" font-size="17">만들지 않은 세션</text></g>
+<rect x="1004" y="68" width="158" height="94" rx="13" fill="#ffd34d"/><g fill="#221d33" text-anchor="middle"><text x="1083.0" y="109" font-size="22" font-weight="700">7. 병합</text><text x="1083.0" y="138" font-size="17">마지막은 사람</text></g>
+<g fill="none" stroke="#fff6e6" stroke-width="3.5" marker-end="url(#m)"><path d="M282 128Q340 150 356 220"/><path d="M404 224Q420 140 442 124"/><path d="M527 166V380"/><path d="M610 428Q668 400 684 328"/><path d="M740 326Q780 350 806 382"/><path d="M896 384Q920 360 926 328"/><path d="M960 224Q975 150 998 124"/></g>
+<path d="M772 452Q650 460 652 330" fill="none" stroke="#ff8a9f" stroke-width="3.5" stroke-dasharray="8 8" marker-end="url(#r)"/><text x="690" y="516" text-anchor="middle" font-size="20" fill="#ff8a9f">실패하면 이유와 함께 되돌림</text></svg>

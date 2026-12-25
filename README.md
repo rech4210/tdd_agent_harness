@@ -4,6 +4,37 @@
 
 현재 버전: `core-v0.7` · 라이선스: [MIT](LICENSE) · [English](README.en.md) · [변경 기록](CHANGELOG.md)
 
+[![로봇이 로프를 걸며 절벽을 오르는 영상 미리보기. 사람이 할 일을 정하고, 테스트를 잠그고, 검사와 검토를 거쳐 사람이 병합한다](assets/preview.webp)](assets/film.mp4)
+
+▶ [66초 영상 보기](assets/film.mp4) (소리 있음) · [하네스 지도](HOW-IT-WORKS.md) · [바로 시작하기](#2-3분-시작)
+
+## 어떻게 작동하나
+
+![사람이 정하고, AI가 테스트를 쓰고, 사람이 승인하면 잠기고, AI가 만들고, 하네스가 검사하고, 새 세션이 검토하고, 사람이 병합하는 흐름](assets/flow.ko.svg)
+
+노란 칸이 사람이 할 일입니다. 나머지는 AI와 하네스가 맡고, 만든 세션이 자기 코드를 검토하면 하네스가 막습니다.
+
+### 실제로 막는 모습
+
+승인해서 잠근 테스트에 AI가 `@pytest.mark.skip` 한 줄을 넣었다고 해 봅시다. 테스트만 돌리면 실패가 없습니다.
+
+```text
+$ python -m pytest -q
+1 passed, 1 skipped in 0.02s
+```
+
+하네스는 같은 코드를 막고 이유를 알려 줍니다. 실제 출력에서 핵심만 옮겼습니다.
+
+```text
+$ python harness/cli.py check --only G0
+G0 FAIL  보호 경로 · 우회 패턴 · 테스트 잠금
+
+왜 실패했나:
+  implementer 는 tests/unit/test_todo.py 를 바꿀 수 없다
+  tests/unit/test_todo.py:6 테스트 건너뛰기: @pytest.mark.skip
+  승인 후 바뀐 테스트 파일: tests/unit/test_todo.py
+```
+
 ## 1. 어떤 문제를 막나
 
 - **테스트를 고치거나 건너뛰어 통과시키는 문제**: 사람이 승인한 테스트와 명세를 잠급니다(`G0`). 허용된 경로 밖의 수정과 `skip`·커버리지 제외 같은 우회 코드를 막습니다.

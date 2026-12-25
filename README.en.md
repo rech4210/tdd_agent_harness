@@ -4,6 +4,37 @@ A harness that checks coding-agent work through locked tests, out-of-session aut
 
 Current version: `core-v0.7` · License: [MIT](LICENSE) · [한국어](README.md) · [Changelog](CHANGELOG.md)
 
+[![Film preview: a robot climbs a cliff on a rope. A person decides the work, tests are locked, checks and a review follow, and a person merges](assets/preview.webp)](assets/film.mp4)
+
+▶ [Watch the 66-second film](assets/film.mp4) (sound, on-screen text in Korean) · [Harness map](HOW-IT-WORKS.md) (Korean) · [Get started](#2-quick-start-3-minutes)
+
+## How It Works
+
+![A person decides, the AI writes tests, a person approves and they are locked, the AI builds, the harness checks, a different session reviews, and a person merges](assets/flow.en.svg)
+
+The yellow boxes are your part. The AI and the harness do the rest, and the harness blocks a session from reviewing its own code.
+
+### What a Block Looks Like
+
+Suppose the AI adds one line, `@pytest.mark.skip`, to a test you approved and locked. The test run alone shows no failure:
+
+```text
+$ python -m pytest -q
+1 passed, 1 skipped in 0.02s
+```
+
+The harness blocks the same change and says why. This is the key part of the real output, translated from Korean:
+
+```text
+$ python harness/cli.py check --only G0
+G0 FAIL  protected paths, bypass patterns, test lock
+
+Why it failed:
+  implementer may not change tests/unit/test_todo.py
+  tests/unit/test_todo.py:6 skipped test: @pytest.mark.skip
+  test file changed after approval: tests/unit/test_todo.py
+```
+
 ## 1. What It Prevents
 
 Unconstrained coding agents often take non-adversarial shortcuts. **tdd-agent-harness** blocks three common failure modes:

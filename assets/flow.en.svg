@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" role="img" aria-label="The path of one feature. A person decides, the AI writes tests, a person approves and they are locked, the AI builds, the harness checks, a new AI session reviews, and a person merges. A failed check goes back to building." font-family="'Noto Sans KR','Apple SD Gothic Neo','Malgun Gothic','Segoe UI',system-ui,sans-serif">
+<defs><linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1b1828"/><stop offset=".65" stop-color="#33264a"/><stop offset="1" stop-color="#6b3a58"/></linearGradient>
+<marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#fff6e6"/></marker>
+<marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#ff8a9f"/></marker></defs>
+<rect width="1200" height="560" rx="20" fill="url(#b)"/>
+<path d="M30 188H1170M30 348H1170" stroke="#fff" stroke-opacity=".16"/>
+<text x="30" y="122" font-size="21" font-weight="700" fill="#cfc3e2">You</text>
+<text x="30" y="282" font-size="21" font-weight="700" fill="#cfc3e2">AI</text>
+<text x="30" y="442" font-size="21" font-weight="700" fill="#cfc3e2">Harness</text>
+<rect x="120" y="68" width="158" height="94" rx="13" fill="#ffd34d"/><g fill="#221d33" text-anchor="middle"><text x="199.0" y="109" font-size="21" font-weight="700">1. Decide</text><text x="199.0" y="138" font-size="16">what, how far</text></g>
+<rect x="284" y="228" width="158" height="94" rx="13" fill="#27d3b0"/><g fill="#221d33" text-anchor="middle"><text x="363.0" y="269" font-size="21" font-weight="700">2. Test</text><text x="363.0" y="298" font-size="16">failing first</text></g>
+<rect x="448" y="68" width="158" height="94" rx="13" fill="#ffd34d"/><g fill="#221d33" text-anchor="middle"><text x="527.0" y="109" font-size="21" font-weight="700">3. Approve</text><text x="527.0" y="138" font-size="16">read and confirm</text></g>
+<rect x="448" y="388" width="158" height="94" rx="13" fill="#fff6e6"/><g fill="#221d33" text-anchor="middle"><text x="527.0" y="429" font-size="21" font-weight="700">Lock</text><text x="527.0" y="458" font-size="16">edits are caught</text></g>
+<rect x="612" y="228" width="158" height="94" rx="13" fill="#27d3b0"/><g fill="#221d33" text-anchor="middle"><text x="691.0" y="269" font-size="21" font-weight="700">4. Build</text><text x="691.0" y="298" font-size="16">to approved tests</text></g>
+<rect x="776" y="388" width="158" height="94" rx="13" fill="#fff6e6"/><g fill="#221d33" text-anchor="middle"><text x="855.0" y="429" font-size="21" font-weight="700">5. Check</text><text x="855.0" y="458" font-size="16">outside the AI</text></g>
+<rect x="850" y="228" width="158" height="94" rx="13" fill="#b3a4ff"/><g fill="#221d33" text-anchor="middle"><text x="929.0" y="269" font-size="21" font-weight="700">6. Review</text><text x="929.0" y="298" font-size="16">a different session</text></g>
+<rect x="1004" y="68" width="158" height="94" rx="13" fill="#ffd34d"/><g fill="#221d33" text-anchor="middle"><text x="1083.0" y="109" font-size="21" font-weight="700">7. Merge</text><text x="1083.0" y="138" font-size="16">a person decides</text></g>
+<g fill="none" stroke="#fff6e6" stroke-width="3.5" marker-end="url(#m)"><path d="M282 128Q340 150 356 220"/><path d="M404 224Q420 140 442 124"/><path d="M527 166V380"/><path d="M610 428Q668 400 684 328"/><path d="M740 326Q780 350 806 382"/><path d="M896 384Q920 360 926 328"/><path d="M960 224Q975 150 998 124"/></g>
+<path d="M772 452Q650 460 652 330" fill="none" stroke="#ff8a9f" stroke-width="3.5" stroke-dasharray="8 8" marker-end="url(#r)"/><text x="690" y="516" text-anchor="middle" font-size="20" fill="#ff8a9f">Fails: sent back with the reason</text></svg>
