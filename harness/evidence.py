@@ -20,6 +20,10 @@ try:
     from upgrade import OWNED
 except ImportError:
     from harness.upgrade import OWNED
+try:
+    from harness import textio
+except ImportError:  # harness/ 를 sys.path 에 두고 실행할 때
+    import textio
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -124,6 +128,7 @@ def verify_evidence(sha_rev: str, report_file: Path | str = "reports/gate_report
 
 
 def main() -> int:
+    textio.configure_stdio()
     ap = argparse.ArgumentParser(
         description="판정 보고서의 증거(evidence)를 검증합니다. 보고서는 로컬에서 위조할 수 있으므로 이 검사는 표시 · 대조용이며 실제 게이트 판정을 대신하지 않습니다."
     )

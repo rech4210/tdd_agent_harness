@@ -1,55 +1,61 @@
 # 슬라이스 생명주기
 
-슬라이스 = 한 번에 구현 · 판정 · 병합하는 수직 한 조각. 슬라이스 통과는 **병합 가능**을 뜻하고, 릴리스는 전체 게이트 통과가 기준이다. 슬라이스 판정은 **그 슬라이스를 닫은 시점의 커밋에서만** 의미가 있다: 닫힌 슬라이스의 테스트 선택을 이후 코드에 다시 적용해 커버리지 · 변이가 떨어지는 것은 결함이 아니다 (공유 파일이 이후 슬라이스에서 커지므로. 선행 실험 문제 #21 · 결정 D-28).
+슬라이스 = 한 번에 구현 · 판정 · 병합하는 수직 한 조각. 슬라이스 통과는 **병합 가능**을 뜻하고, 릴리스는 전체 게이트 통과가 기준이다. 슬라이스 판정은 **그 슬라이스를 닫은 시점의 커밋에서만** 의미가 있다: 닫힌 슬라이스의 테스트 선택을 이후 코드에 다시 적용해 커버리지 · 변이가 떨어지는 것은 결함이 아니다 (공유 파일이 이후 슬라이스에서 커지므로).
 
-> 단일 CLI(`harness gate`, `harness lock`, `harness mark` …)는 아직 없다 (README 참고). 실제 명령(`python harness/run_gates.py`, `python harness/check_protected_paths.py --write-lock`, `python harness/mark.py`)으로 실행한다.
+> 처음 만들기, 지금 상태, 검사, 업그레이드는 `python harness/cli.py`(`start` · `status` · `check` · `upgrade`)로 한다. 잠금과 기록은 각 명령(`python harness/check_protected_paths.py --write-lock --wo <WO>`, `python harness/mark.py`)으로 실행한다.
 
-## 1. 흐름
+## 1. 흐름 · 2. 단계 (정본 참조)
 
-```mermaid
-flowchart TB
-    S["-1. 명세 · 명확화 · 승격<br/>specify → clarify → H1·H2 승격"] --> D["0. 결정 선언<br/>값 · 단위 · 범위 (H1 · H2)"]
-    D --> T["1. 테스트 작성<br/>(테스트 작성자)"]
-    T --> GT["1.5. GT 확인<br/>추적성 게이트 자체 통과"]
-    GT --> H3["2. H3 승인<br/>게으른 구현 검증 + 사람 승인"]
-    H3 --> L["3. 잠금 + 지시서 확정<br/>tests/** + specs/**<br/>태그 &lt;slice&gt;-base"]
-    L --> I["4. 격리 위임<br/>(구현자)"]
-    I --> V["5. 세션 밖 판정<br/>(main 에서 게이트 명령)"]
-    V -->|"구현자 원인"| I
-    V -->|"테스트 · 하네스 · 환경 원인"| R["문제 기록 → 보강 · 수정"]
-    R --> H3
-    V -->|"게이트 통과"| M["6. 생존 변이 분류 (H9)"]
-    M -->|"테스트 누락"| R
-    M -->|"정리됨"| C["7. 종료 기록<br/>태그 &lt;slice&gt;-closed"]
-```
+슬라이스 상태 기계(P · S0 ~ S10)와 전체 단계 표의 **정본**은 [클라우드 SDD 워크플로 §2](cloud-sdd-workflow.md#2-상태-기계)다. 이 문서는 슬라이스 등록 · 위임/종료 절차 · 워크트리 정리 · 게이트 목록(§3) · 실패 귀속(§4) · 생존 변이 분류(§5) · git 체크포인트(§6)를 다룬다.
 
-## 2. 단계
+### 슬라이스 등록 순서 (사람 소유, H10)
 
-| # | 단계 | 누가 | 하는 일 | 산출물 · 양식 |
-|:---|:---|:---|:---|:---|
-| -1 | 명세 · 명확화 · 승격 | spec_author → 사람 (H1 · H2) | `specify` 로 명세 초안(Invariants, Boundary tables) 작성 → `clarify` 로 모호성 해소 → 가정 · 답변을 사람(H1 · H2)이 `D-##` 또는 `H#` 로 승격 | `specs/<기능>/spec.md`, `templates/sdd/` |
-| 0 | 결정 선언 | 사람 (H1 · H2) | 슬라이스가 다루는 모든 입력 · 설정값의 단위 · 범위 · 정밀도 · 검증 위치를 선언(C-A3). 슬라이스 범위(파일 목록, 측정 대상)와 역할 배정 | 결정 기록 (형식 C), 슬라이스 정의, 배정 |
-| 1 | 테스트 작성 | 테스트 작성자 | 선언된 범위로 테스트 작성 · 보강. 모듈 머리말에 지키는 ID 인용 | `templates/test-skeletons/`, 설계 근거 `templates/test-design/01 ~ 09` |
-| 1.5 | 추적성 확인 (GT) | 테스트 작성자 | 테스트 작성자 쪽에서 추적성 게이트(`traceability.py`) 자체 통과 확인 (양방향 추적성, `[NEEDS CLARIFICATION]` 0건, 가정 · 명확화 승격) | 게이트 GT 결과, `harness/traceability.py` |
-| 2 | H3 승인 | 테스트 작성자 → 사람 | 게으른 구현 검증 → 승인 자료 → 열린 질문을 D-xx로 → 승인 | `templates/test-design/10`, `templates/h3-approval.md`, `templates/checklist.md` |
-| 3 | 잠금 | 사람 승인 → lead 실행 | H3 승인 직후 · 위임 전에 lead 가 `python harness/check_protected_paths.py --write-lock` (테스트와 명세가 바뀌었을 때만: `locked = ["tests/**", "specs/**"]`). 지시서 확정 · 커밋 · 기준 태그 | `templates/work-order-implementer.md`, 태그 `<slice>-base` |
-| 4 | 격리 위임 | lead → 구현자 | 필요한 파일만 격리 저장소로, 아무 에이전트 도구로 위임, 쓰기 허용 경로의 diff만 회수 | `docs/isolated-delegation.md` |
-| 5 | 세션 밖 판정 | lead (실행만) | main에서 게이트 명령. 판정은 명령의 결과뿐이다. 실패를 원인별로 나눈다 (§4) | 판정 보고 · 실행 이력 |
-| 6 | 생존 변이 분류 | 변이 분류자 → 사람 (H9) | 생존 변이를 유형별로 처리 (§5) | 문제 기록, 결정 기록 |
-| 7 | 종료 | lead (H9 대상이 있으면 사람) | 게이트 통과이고 사람 판정이 필요한 생존 변이가 없으면 lead 가 종료 기록 작성 · 커밋 · 종료 태그. 있으면 사람이 H9 뒤 종료 | `templates/slice-closure.md`, 태그 `<slice>-closed` |
-| (선택) | 레드팀 | 레드팀 (테스트 작성자와 다른 계열) | 위험 도메인(돈 · 동시성 · 개인정보 · 외부 시스템)에서 게이트를 통과하는 명세 위반 구현을 시도 | 검토 보고서, 문제 기록 |
+슬라이스 범위 판정(`run_gates --slice <ID>`, `step.py --slice <ID>`)은 등록이 끝나야 쓸 수 있다. 등록 전에 `--slice` 없이 돌리면 **전체(릴리스) 게이트**다 — GT 가 과거 슬라이스 요구까지 보고 `deferred` 를 허용하지 않는다.
+
+1. `python harness/new_slice.py --slice <ID> ...` — slices · 배정 블록 · 지시서 초안을 출력만 한다(`--omit-mutation-config` 지정 시 중복 `mutation_config` 절 생략 가능)
+2. `config/slices.toml` 에 `[slice.<ID>]`(파일 · 위험도 · 게이트 `override.*` · `skip`; 변이 대상은 `files` 와 `tests` 또는 `override.G2` 에서 자동 도출되며 `also_copy` 등 추가 키가 필요할 때만 `mutation_config` 에 적는다. 붙여 넣을 도구 설정은 `python harness/run_gates.py --print-mutation-config --slice <ID>` 로 확인)
+3. `config/assignments.toml` 에 `[slice.<ID>]`(역할별 에이전트 · status)
+4. G1 이 허용되지 않은 import 로 실패하면 `config/architecture.toml` 허용 목록(이미 허용된 접두 아래의 import 는 고칠 필요 없음)
+5. 잠금 · 기준 태그 전 사전 점검: 저장소 밖에 둔 버리는 참조 구현으로 `python harness/preflight_gates.py --ref-dir <저장소 밖 폴더> --slice <ID>` 를 실행해 슬라이스 범위 · 레이어 제외 · 변이 설정 · `.gitattributes` 줄바꿈 · 추적성 누락을 원본 무변경 상태로 한 번에 확인한다
+
+등록 전 임시 작업은 `--only` 로 슬라이스와 무관한 게이트(예: `GC,G1,G2`)만 돌린다. GA 는 `work_orders/` 의 지시서 머리말이 가리키는 배정을 보므로, 초안 지시서를 저장했다면 배정 등록 전에는 실패할 수 있다.
+
+### 위임 전 체크리스트 · 종료 순서
+
+`step.py --check delegate` 의 D2 · D3 · D5 · D6 을 한 번에 통과하는 순서다. 위에서부터 차례로 하면 막히지 않는다.
+
+위임 전 체크리스트 (lead):
+
+1. **분류** — lead 가 위험도를 판단해 기록한다: `python harness/mark.py classify "<근거>" --wo <WO> --tier <T1|T2|T3> --risk <low|medium|high> --basis prospective --by lead`. 슬라이스에 `config/slices.toml` 사전 등록 `risk` 가 있으면 그 값을 근거에 인용한다. 사용자는 최종 보고의 분류 목록을 사후 확인하고, 이견이면 새 분류를 `--by user` 로 기록한다(둘 다 유효, 마지막 기록이 현행).
+2. **S5 테스트 검토 기록** — `python harness/mark.py review <검토자> --wo <WO> --role adversary --round <N> --defects <K> --new-defects <M> --scope tests` (D3).
+3. **잠금** — 마지막 검토 기록 *뒤에* `python harness/check_protected_paths.py --write-lock --wo <WO>` (D5). 검토를 더 기록하면 다시 잠근다.
+4. **커밋과 기준 태그** — 잠금 파일 · 지시서를 커밋하고 `git tag -a <기준 태그> -m "<잠금 + 지시서 확정>"` (D6). 기존 태그는 옮기지 않는다.
+5. `python harness/step.py --slice <ID> --check delegate` 가 0 이면 위임한다.
+
+종료 순서 (lead): 구현 반영 → **커밋 → 최종 판정 실행**(`python harness/run_gates.py --role implementer --base <기준 태그> --slice <ID> --wo <WO>`; 커밋 전에 돌린 판정은 evidence dirty · target_sha 이후 변경으로 C1 · C6 에 걸린다) → 종료 기록(`reports/**` · `docs/HANDOFF.md` 만; C6 은 다른 슬라이스 소유·도구 설정·통과 판정이 있는 새 슬라이스도 허용하지만, C7 검토 재사용은 `reports/**` · `docs/HANDOFF.md` 만 허용한다) 커밋 → `python harness/step.py --slice <ID> --check close` → 종료 태그. C5 는 작업 분류(`wo_class`, prospective) · `review_run` 누락만 차단하며, 구현 사용량(`model_usage`, `python adapters/tools/collect_usage.py`) 누락 · 회차 빠짐은 비차단 경고다(KPI `"미수집"` 표시).
+
+### 병합 후 워크트리 정리 절차
+
+1. 브랜치가 `main` 에 병합됐는지 확인한다 (`git branch --merged main`).
+2. 미커밋 변경 · 미추적 파일이 없는지 확인한다 (`git status`).
+3. 그 작업 트리 원장에만 있는 줄이 있으면 주 작업 트리의 `reports/events.jsonl` 에 모두 들어 있는지 확인한다. 연결된 작업 트리는 기본으로 주 원장을 쓰므로 `HARNESS_LOCAL_LEDGER=1` 을 썼거나 작업 트리의 `events.jsonl` 이 따로 바뀐 경우가 대상이다.
+4. `git worktree remove <경로>` 로 정리한다. 거부되면 이유를 먼저 확인하고, `--force` 는 1~3을 모두 확인한 뒤에만 쓴다.
+
+- 브랜치와 종료 태그는 지우지 않는다.
+- `git worktree prune` 은 **이미 사라진 폴더의 기록만** 정리한다.
 
 ## 3. 게이트 (순서가 의미를 가진다: 싸고 빠른 검사 → 비싸고 느린 검사)
 
 | ID | 게이트 | 왜 | 값의 소유 |
 |:---|:---|:---|:---|
-| GA | 역할 배정 제약 | 분리 제약을 어긴 배정이면 뒤의 판정이 독립적이지 않다 | 배정 = 프로젝트 |
+| GA | 역할 배정 제약 | 기본 차단 = 세션 분리(`session_pairs`) · 지시서(`agent`/`family`/`job`) · 관리 구간 무결성. 모델 계열 분리는 기본값에서 권장·경고(`advisory_pairs`) | 배정 = 프로젝트 |
 | G0 | 보호 경로 · 우회 패턴 · 테스트 잠금 | 구현자가 테스트나 게이트를 고쳐 통과하는 경로를 먼저 막는다 | 우회 패턴 = 어댑터, 보호 경로 = 프로젝트 |
+| GS | 일감 그래프 선언 | `config/slices.toml` 순환 의존 · 미잠금 계약 참조 · 잠긴 계약 무단 변경 · 타 슬라이스 소유 파일 침범 차단 | 선언 = 프로젝트 |
 | GT | 요구 추적성 (SDD) | 명세의 요구마다 지키는 테스트가 있고, 테스트가 인용한 ID 가 명세 · 결정에 있으며, 명세의 추측(가정 · 명확화 · NEEDS CLARIFICATION)이 사람 결정 없이 테스트로 내려가지 않았는지 | 명세 · 결정 = 프로젝트 |
-| GC | 헌법 = 설정 | 에이전트가 읽는 헌법(.specify/memory/constitution.md)이 판정 설정(config/*.toml)과 다르면, 에이전트는 자기를 판정하는 규칙을 모른 채 일한다 (HD-04) | 설정 = 프로젝트 |
+| GC | 헌법 = 설정 | 에이전트가 읽는 헌법(.specify/memory/constitution.md)이 판정 설정(config/*.toml)과 다르면, 에이전트는 자기를 판정하는 규칙을 모른 채 일한다 | 설정 = 프로젝트 |
 | G1 | 구조 규칙 (레이어 · 금지 호출 · 테스트 도구 import 금지) | 구조가 무너지면 Fake 기반 테스트의 전제가 무너진다 | 레이어 규칙 = 프로젝트 |
 | G2 | 단위 · 성질 · 유스케이스 · 계약(Fake) | 불변식 대부분을 빠르게 검사 | — |
-| G3 | 분기 커버리지 | "실행되지 않은 코드"를 찾는 용도로만 | 임계값 · 대상 = 프로젝트 |
+| G3 | 분기 · 함수 커버리지 | "실행되지 않은 코드 · 한 번도 호출되지 않은 함수"를 찾는 용도로만 | 임계값 · 대상 = 프로젝트 |
 | G4 | 인수 시나리오 | 단위 테스트가 놓친 조립 오류 | — |
 | G5 | 통합 (실제 자원 계약 · 동시성) | Fake와 실제가 같은지, 구조적 보증이 있는지 | 필요한 환경 = 프로젝트 |
 | G6 | 변이 점수 | 테스트가 결함을 실제로 잡는지 | 임계값 · 등가 규칙 켜기 = 프로젝트 |
@@ -80,8 +86,10 @@ flowchart TB
 
 | 태그 | 시점 | 메시지 (한 줄, "무엇이 증명되었나") |
 |:---|:---|:---|
-| `<slice>-base` | 테스트 잠금 + 지시서 확정 커밋 | 예: "테스트 <N>건 잠금, 지시서 확정" |
-| `<slice>-closed` | 종료 기록 커밋 | 예: "첫 실행 통과, 하네스 수정 없음" |
+| `{compact}-base` (예: `wo01-base`) | 테스트 잠금 + 지시서 확정 커밋 | 예: "테스트 <N>건 잠금, 지시서 확정" |
+| `{compact}-closed` (예: `wo01-closed`) | 종료 기록 커밋 | 예: "첫 실행 통과, 하네스 수정 없음" |
+
+기본 태그 패턴은 `config/gates.toml` `[harness]` 의 `base_tag` / `closed_tag` (`{compact}` = 작업 ID 를 소문자로 바꾸고 `-` 제거, 예: `WO-01` → `wo01-base` / `wo01-closed`).
 
 | 규칙 | 내용 |
 |:---|:---|
@@ -92,6 +100,10 @@ flowchart TB
 | 실패 · 되돌림 | 태그를 달지 않는다. 문제 기록에 남긴다 |
 | 단계 중 판정 변화 | 같은 입력의 판정이 단계 중에 바뀌면 그 단계를 닫지 않는다 |
 | 이름 규칙 | 태그 패턴은 프로젝트 설정(KPI 집계가 읽는다) |
-| 슬라이스 초안 | `python harness/new_slice.py --slice <ID> --title <제목> --files <a,b> --tests <t> --risk <low|medium|high> [--depends <ID>]` 는 slices · 배정 블록 · 지시서 · 자동 승인 참조 초안을 출력만 한다(`--write` 면 `work_orders/` · `reports/` 에 파일, 덮어쓰기 없음). 설정 반영은 사람(H10). 게이트 덮어쓰기(`override.*`)는 직접 채운다 |
-| 문서 최신화 | 점검 = `doc_auditor`(Codex, `adapters/tools/codex_audit.py` 로 읽기 전용 고정 · 실행 뒤 작업 사본 변경 0 확인), 편집 = `doc_editor`(다른 계열, `docs/HANDOFF.md` · `reports/**` 만, `run_gates.py --role doc_editor --only G0`), 검증 = lead diff + 상태 줄 검사. 절차: `docs/isolated-delegation.md` §5 |
-| 증거 검사 | 위임 전 `python harness/step.py --slice <ID> --check delegate`, 종료 태그 전 `--check close`. 종료 1 이면 막힘 코드(D2 ~ D6 · C1 ~ C7)를 해소한 뒤 진행한다. 현재 단계 · 다음 일은 `--check` 없이 실행. 자동 승인(H3)은 `python harness/mark.py auto-approve <D-##> --wo <ID> --gt pass --lazy-caught N/M --residual-defects 0 --base-types unbounded,reject-preserve --by lead` 로 기록한다(조건 미달이면 사람 H3). 종료 기록 초안은 `python harness/step.py --slice <ID> --closure-draft`(stdout 만 · 미판정, 서술 · H9 칸은 비움 · 파일 · 태그를 쓰지 않음). 단계별 시각은 `python harness/kpi.py --timing` → `reports/tdd-timing.md`(kpi.md 는 그대로), additive 자동 승인: `python harness/mark.py auto-approve additive --wo <ID> --kind mutant-kill|regression --base <테스트 추가 직전 커밋 40자> --review-note "<무엇을 단언하는지>" --by lead`. 조건: 기준..HEAD 가 test_author 허용 경로의 새 일반 파일 추가뿐이고 그중 하나 이상이 잠금 범위 테스트, 잠금 파일 · 잠긴 테스트 그대로, 작업 트리 깨끗, 같은 기준으로 실행한 test_author 전체 게이트 통과 증거. mutant-kill 은 기준 커밋 전체 실행보다 미검출 변이가 줄어야 한다. 위험도 high 는 제외하며, 하나라도 아니면 사람 H3. 받아들인 위험: 현재 코드에서 통과하는 테스트는 버그를 포함한 현재 동작을 굳힐 수 있고 regression 은 빈 테스트를 기계로 막지 못하므로 리드가 `--review-note` 에 검토 내용을 남긴다. 자동 승인 적용 현황은 기본 `kpi.py` 보고서의 절 |
+| 슬라이스 초안 | `python harness/new_slice.py --slice <ID> --title <제목> --files <a,b> --tests <t> --risk <low|medium|high> [--depends <ID>]` 는 slices · 배정 블록 · 지시서 초안을 출력만 한다(`--write` 면 `work_orders/` · `reports/` 에 파일, 덮어쓰기 없음). 설정 반영은 사람(H10). 게이트 덮어쓰기(`override.*`)는 직접 채운다 |
+| 문서 감사 | 시점 = 사용자 승인 자료 · 리드나 세션 인계 · 여러 문서를 한꺼번에 고친 때(권장, 막지 않음). 감사 = 그 문서를 쓰지 않은 새 세션이 읽기 전용으로 `adapters/tools/review_run.py --doc-audit`. 편집 = 담당을 정하지 않음(lead 가 고쳐도 된다), 검증 = lead diff. 작은 수정은 diff 확인으로 끝낸다. 절차: `docs/isolated-delegation.md` §5 |
+| 다음 일 판정 | 종료(S10) 뒤 리드는 묻지 않고 `python harness/resume.py` 를 부른다(리드와 독립). resume = 이어가기 · 시작 · 계획의 다음 행 명세(S1), wait = 사람 대기 · 병합 대기 · 의존 미충족, done = 남은 것 없음(보류 제외). 보류는 `slices.toml` `hold = "이유"` 또는 PRODUCT 상태 "보류". 무인 실행은 `--claim <실행ID>` 로 한 실행만 선점, Claude Code 는 Stop 훅 `--hook claude` 로 부를 수 있다(설치는 프로젝트별 결정) |
+| 검토 계속 | 검토자는 지적마다 도달 경로 · 기존 실패 · 영향 · 남은 위험을 남긴다(`templates/s5-test-review.md`). 다음 회차는 `python harness/review_continue.py --wo <ID> --round <N> --findings <파일.json> --record` 로 정한다: 보안 · 손실 · 명세(도달 가능) · 기존 실패가 남거나 이번에 고쳤으면 continue(변경분과 연결 경로만), 형식만 남으면 stop, 기본 예산(3)에 닿으면 수렴 · 회귀 0 일 때 최대 5회까지 자동 연장하고 같은 파일 연속 회귀(진동) 시에는 즉시 escalate(사람) |
+| 증거 검사 | 위임 전 `python harness/step.py --slice <ID> --check delegate`, 종료 태그 전 `--check close`. 종료 1 이면 막힘 코드(D2 ~ D6 · C1 ~ C9)를 해소한 뒤 진행한다. C5 는 작업 분류(`wo_class`, prospective) · `review_run` 누락만 차단하고, 구현 사용량(`model_usage`) 누락 · 빠진 회차(`1..최대`) · 잘못된/혼재된 round 는 비차단 경고로 안내한다(KPI `"미수집"` 표시). C7(medium · high)은 판정 뒤 검토가 없으면 판정 앞 마지막 검토(결함 0)를 참조하되, 검토 시점 커밋과 판정 대상의 차이가 reports/** · docs/HANDOFF.md 뿐일 때만이다(코드 · 시험 잠금 · 게이트 설정이 바뀌면 재검토). C8 은 reports/decisions.md 에서 이 WO 에 배정된 결정의 지키는 테스트 칸(tests/ 경로 · 이월 → WO-NN · 변경 → D-NN · (없음: 이유))을 본다(`python harness/approvals.py --wo <WO>`, 게이트 기준 변경 · 사후 확인 대기 · 만료 조건은 evidence.approvals 보고). C9 는 G6 생존 변이 ≥ 1 일 때 위험도별로 처리한다: `high` · 미확인 = 판정 뒤 H9 사람 판정 필수(위임 승인 `wait-end H9 --wo <WO> --decisions <N> --delegated` 한 줄, 직접 승인 `wait-start` + `wait-end`), `medium` = 새 생존 변이마다 종료 기록(`reports/<WO>-closure.md`)에 한 줄 이유를 남기면 통과(누락 · 생존 목록 없음이면 차단 또는 H9), `low` = 개수 · 새 변이 표시 후 통과. 현재 단계 · 다음 일은 `--check` 없이 실행. H3 · H9 기록은 직접 사람 승인(`wait-start` + `wait-end`)과 위임 승인(`wait-end <구간> --wo <WO> --decisions <N> --delegated` 한 줄, 사람 대기 0) 두 갈래를 지원한다. 종료 기록 초안은 `python harness/step.py --slice <ID> --closure-draft`(stdout 만 · 미판정, 서술 칸은 비움 · H9 칸은 위험도별 상태 반영 · 파일 · 태그를 쓰지 않음). 단계별 시각은 `python harness/kpi.py --timing` → `reports/tdd-timing.md`(kpi.md 는 그대로) |
+| 병렬 착수 전 | 여러 슬라이스를 동시에 진행하기 전에 `config/slices.toml` 에 선행 의존 · 계약을 선언하고 스텁 커밋을 `locked` 로 잠근 뒤 `python harness/slice_graph.py plan [--done ID,...]` · `diagram` 으로 병렬 묶음을 확인한다. 슬라이스 모델은 넘기기 전 `check --slice <ID> --base <기준>` 으로 자체 검증하고, 세션 밖 판정은 게이트 `GS` 가 막는다 (`docs/slice-graph.md`) |
+| 테스트 의미 판정 | 슬라이스 판정(`--slice`)은 `reports/test_mutation.json` 에 신규 테스트 입장 단축 측정(`mode: "admission_focus"`)을 남기고, `--per-test-mutation` 실행은 전수 측정(`mode: "full"`)으로 테스트별 검출 변이 · 단독 변이 · 비용을 남긴다. 단독 변이 0 테스트는 전수 보고서에 대해 `python harness/test_meaning.py candidates --report reports/test_mutation.json` 으로 제거 손실을 비교한 뒤 사람이 정하고, 검토자 패치는 `patch-check` 로 제안만 받으며, 새 테스트 함수는 요구 · 불변식 · 사고 ID 와 입장 근거 4종(새 변이 · 기존 실패 재현 · 새 경계 · 독립 검증)을 `admission --base <기준>` 으로 확인한다 (`docs/test-meaning.md`) |

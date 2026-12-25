@@ -40,21 +40,23 @@ BATCH_HEADER = ["ID", "Q", "질문", "결정", "고려한 대안", "근거", "�
 KEY = re.compile(r"^[\s#/*\"'`;!-]*(guards|technique|checklist)\s*:\s*(.*)$", re.IGNORECASE)
 REQUIRED_KEYS = ("guards", "technique", "checklist")
 DEFAULT_IDS = {
-    "requirement": r"FR-\d{3}",
+    "requirement": r"FR-\d{3,}",
     "invariant": r"INV-\d+",
     "decision": r"D-\d+",
     "open": r"O-\d+",
     "product_invariant": r"INV-G\d+",
 }
 DEFAULT_ASSUMPTIONS_HEADING = r"^#+\s*(Assumptions|가정)\b"
-DEFAULT_RESOLVED = r"(?:→|->)\s*(D-\d+|H\d+)\b"
+DECISION_HINT = (' → 결정 행은 손으로 쓰지 않는다: 질문 패키지(reports/clarify/B-NN.md, 틀 templates/sdd/clarify-package.md)를 만들어 사람 승인을 받고 '
+                 '`python harness/decisions.py expand --package reports/clarify/B-NN.md --approval "<승인 원문>" --by user` 로 전개한다')
+DEFAULT_RESOLVED =r"(?:→|->)\s*(D-\d+|H\d+)\b"
 DEFAULT_CLARIFICATIONS_HEADING = r"^#+\s*(Clarifications|명확화)\b"
 DEFAULT_CLARIFICATION_MARKER = "[NEEDS CLARIFICATION"
 DEFAULT_DECISION_DEF = (
     r"^\s*(?:#+\s*\*{0,2}(D-\d+)\*{0,2}(?=\s|:|\.|$|[^\w-])|\|\s*\*{0,2}(D-\d+)\*{0,2}\s*\|)"
 )
 DEFAULT_REQUIREMENT_DEF = (
-    r"^\s*(?:(?:[-*+]|\d+\.)\s+\*{0,2}(FR-\d{3}|INV-\d+)\*{0,2}(?=\s|:|\.|$|[^\w-])|\|\s*\*{0,2}(FR-\d{3}|INV-\d+)\*{0,2}\s*\|)"
+    r"^\s*(?:(?:[-*+]|\d+\.)\s+\*{0,2}(FR-\d{3,}|INV-\d+)\*{0,2}(?=\s|:|\.|$|[^\w-])|\|\s*\*{0,2}(FR-\d{3,}|INV-\d+)\*{0,2}\s*\|)"
 )
 DEFAULT_DEFAULTS_DEF = (
     r"^\s*(?:#+\s*\*{0,2}(DEF-\d+)\*{0,2}(?=\s|:|\.|$|[^\w-])|\|\s*\*{0,2}(DEF-\d+)\*{0,2}\s*\|)"
@@ -481,7 +483,7 @@ def check_traceability(cfg: dict, root: Path) -> tuple[bool, list[str], list[str
             for n, item in assumption_items(text, heading):
                 matches = list(resolved_pattern.finditer(item))
                 if not matches:
-                    bad.append(f"[가정] {rel}:{n} 결정(D-) 승격 또는 사람 구간(H) 표시 없음: {item[:70]}")
+                    bad.append(f"[가정] {rel}:{n} 결정(D-) 승격 또는 사람 구간(H) 표시 없음: {item[:70]}{DECISION_HINT}")
                 else:
                     for m in matches:
                         resolved_id = m.group(1)
@@ -495,7 +497,7 @@ def check_traceability(cfg: dict, root: Path) -> tuple[bool, list[str], list[str
             for n, item in assumption_items(text, c_heading):
                 matches = list(resolved_pattern.finditer(item))
                 if not matches:
-                    bad.append(f"[명확화] {rel}:{n} 결정(D-) 또는 사람 구간(H) 표시 없음: {item[:70]}")
+                    bad.append(f"[명확화] {rel}:{n} 결정(D-) 또는 사람 구간(H) 표시 없음: {item[:70]}{DECISION_HINT}")
                 else:
                     for m in matches:
                         resolved_id = m.group(1)
@@ -850,7 +852,7 @@ def check_traceability(cfg: dict, root: Path) -> tuple[bool, list[str], list[str
                         # 머리 · 구분선 밖의 표 행은 모두 일괄 결정 행이다 — 형식이 다른 행을 건너뛰면
                         # 패키지에 없는 결정을 끼워 넣을 수 있다 (마일스톤 검토 A01)
                         if not re.fullmatch(r"\*\*D-\d+\*\*", cells[0]):
-                            bad.append(f"[일괄] {rel}:{ln} 행 ID가 **D-##** 형식이 아닙니다: '{cells[0]}'")
+                            bad.append(f"[일괄] {rel}:{ln} 행 ID가 **D-##** 형식이 아닙니다: '{cells[0]}'{DECISION_HINT}")
                             continue
                         if len(cells) != 8:
                             bad.append(f"[일괄] {rel}:{ln} 행의 칸 수가 8칸이 아닙니다: {len(cells)}칸")
@@ -866,11 +868,11 @@ def check_traceability(cfg: dict, root: Path) -> tuple[bool, list[str], list[str
                         q_guard = cells[7]
 
                         if q_id not in pkg.questions_by_id:
-                            bad.append(f"[일괄] {rel}:{ln} 패키지에 없는 질문 ID입니다: '{q_id}'")
+                            bad.append(f"[일괄] {rel}:{ln} 패키지에 없는 질문 ID입니다: '{q_id}'{DECISION_HINT}")
                             continue
 
                         if q_id in table_seen_q:
-                            bad.append(f"[일괄] {rel}:{ln} 중복된 질문 행입니다: '{q_id}'")
+                            bad.append(f"[일괄] {rel}:{ln} 중복된 질문 행입니다: '{q_id}'{DECISION_HINT}")
                             continue
                         table_seen_q.add(q_id)
 

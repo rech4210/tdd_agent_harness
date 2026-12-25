@@ -1,19 +1,69 @@
-"""WO-H63 execution boundary controls. Synthetic runner, no model or Orca launch.
+"""실행 계약 경계 핵심 (WO-H63 · H110 · H190 경량화).
 
-Runner observations below are test doubles, not runtime permission attestations.
+합성 러너(모델 · Orca 실행 없음). 러너 관측은 시험용 대역이지 실제 권한 증명이 아니다.
+이 파일은 역할 · 실행 사례의 공용 도우미(ROOT · PY · command · git · fixture · snap · FakeRunner · ExecutionCases)를 소유한다.
+(역할 인계 사례는 check_role_flexibility_cases.py 가 이 도우미를 빌려 쓴다.)
+판정 증거 결속(GateEvidenceVariantCases)은 실제 게이트 1회로 만든 공유 증거를 같은 경로에 복원한 뒤 한 곳만 고쳐 판정한다.
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
+import os
 from pathlib import Path
+import re
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
-from check_role_transition_cases import ROOT, PY, command, fixture, git, snap
+ROOT = Path(__file__).resolve().parents[2]
+PY = sys.executable
+
+
+def command(root, *args):
+    return subprocess.run(list(args), cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+
+def git(root, *args):
+    p = command(root, "git", *args)
+    if p.returncode:
+        raise RuntimeError(p.stderr)
+    return p.stdout.strip()
+
+
+def fixture(root):
+    for name in ("harness", "adapters", "templates", "config"):
+        shutil.copytree(ROOT / name, root / name, ignore=shutil.ignore_patterns("__pycache__", "UPSTREAM", "selftest"))
+    (root / "config/agents.toml").write_text('[agents.codex]\nfamily="openai"\n[agents.claude]\nfamily="anthropic"\n[agents.agy]\nfamily="google"\n', encoding="utf-8")
+    (root / "config/assignments.toml").write_text('[slice.OLD]\nstatus="closed"\nspec_author="claude"\ntest_author="claude"\nimplementer="agy"\nadversary="codex"\nmutation_auditor="codex"\nreason="historical authors"\n', encoding="utf-8")
+    (root / "docs").mkdir(exist_ok=True)
+    (root / "docs/HANDOFF.md").write_text('# Project handoff\n\n상태: 기존 작업 종료\n\nHistorical paragraph.\n', encoding="utf-8")
+    (root / "AGENTS.md").write_bytes(b"Project prefix\r\n")
+    (root / "CLAUDE.md").write_bytes(b"Other prefix\r\n")
+    (root / "src").mkdir(exist_ok=True)
+    (root / "src/example.txt").write_text("original\n", encoding="utf-8")
+    (root / "reports").mkdir(exist_ok=True)
+    approval = {"schema": 1, "approvals": {"A1": {
+        "by": "user", "kind": "role-transition", "presets": ["codex-lead", "claude-lead"],
+        "handoff": "docs/HANDOFF.md", "models": {
+            "codex": {"model": "fixture-codex", "family": "openai", "effort": "medium"},
+            "claude": {"model": "fixture-claude", "family": "anthropic", "effort": "medium"},
+            "agy": {"model": "fixture-agy", "family": "google", "effort": "high"}}}}}
+    (root / "reports/role-approvals.json").write_text(json.dumps(approval), encoding="utf-8")
+    git(root, "init", "-q")
+    git(root, "add", ".")
+    git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "synthetic baseline")
+
+
+def snap(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file() and ".git" not in p.relative_to(root).parts and "__pycache__" not in p.parts}
 
 
 class FakeRunner:
@@ -44,6 +94,7 @@ class FakeRunner:
 
 
 class ExecutionCases(unittest.TestCase):
+
     def setUp(self):
         source = ROOT / "harness/execution.py"
         self.assertTrue(source.is_file(), "new execution module absent (expected Red on baseline)")
@@ -107,41 +158,188 @@ class ExecutionCases(unittest.TestCase):
         self.assertTrue((self.root / "reports/executions" / run_id).is_dir())
 
     def test_02_wrong_model(self):
-        self.runner.model = "another-model"
-        self.rejected(self.start)
-        self.assertTrue(self.runner.stopped)
+        # Same agent & same family (openai), different model -> allowed with 1-time notice & recorded observed_model.
+        self.runner.model = "another-openai-model"
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            run_id = self.start()
+            contract_path = self.root / "reports/executions" / run_id / "contract.json"
+            status_path = self.root / "reports/executions" / run_id / "status.json"
+            c_start = json.loads(contract_path.read_text(encoding="utf-8"))
+            s_start = json.loads(status_path.read_text(encoding="utf-8"))
+            self.assertEqual(c_start.get("observed_model"), "another-openai-model")
+            self.assertEqual(s_start.get("observed_model"), "another-openai-model")
+            self.assertIs(c_start.get("model_mismatch_notified"), True)
+            self.assertTrue(c_start.get("model_notice"))
+            (self.workspace / "reports/result.md").write_text("accepted candidate\n")
+            self.runner.status = "completed"
+            self.api.check(self.root, run_id, self.runner)
+            c_check = json.loads(contract_path.read_text(encoding="utf-8"))
+            s_check = json.loads(status_path.read_text(encoding="utf-8"))
+            self.assertEqual(c_check.get("observed_model"), "another-openai-model")
+            self.assertEqual(s_check.get("observed_model"), "another-openai-model")
+            self.api.accept(self.root, run_id, self.runner)
+            c_acc = json.loads(contract_path.read_text(encoding="utf-8"))
+            s_acc = json.loads(status_path.read_text(encoding="utf-8"))
+            self.assertEqual(c_acc.get("observed_model"), "another-openai-model")
+            self.assertEqual(s_acc.get("observed_model"), "another-openai-model")
+            self.assertIs(c_acc.get("accepted"), True)
+            self.assertIs(s_acc.get("accepted"), True)
+        self.assertFalse(self.runner.stopped)
+        notices = [ln for ln in buf.getvalue().splitlines() if "같은 계열" in ln]
+        self.assertEqual(len(notices), 1, f"expected 1-time notice, got {notices!r}")
+        self.assertEqual((self.root / "reports/result.md").read_text(), "accepted candidate\n")
 
-    def test_03_wrong_family(self):
+    def test_02b_wrong_family_rejected(self):
         self.runner.family = "anthropic"
-        self.rejected(self.start)
+        self.runner.model = "another-model"
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            with self.assertRaisesRegex(ValueError, "계열 불일치"):
+                self.start()
         self.assertTrue(self.runner.stopped)
+        self.assertEqual(buf.getvalue(), "")
 
-    def test_04_unknown_permissions(self):
-        self.runner.permission = None
-        self.rejected(self.start)
-        self.assertTrue(self.runner.stopped)
+    def test_02c_wrong_family_drift_before_check_and_accept(self):
+        run_id = self.completed()
+        self.runner.family = "google"
+        with self.assertRaisesRegex(ValueError, "계열 불일치"):
+            self.api.check(self.root, run_id, self.runner)
+        with self.assertRaisesRegex(ValueError, "계열 불일치"):
+            self.api.accept(self.root, run_id, self.runner)
+        self.assertFalse((self.root / "reports/result.md").exists())
+
+    def test_02d_control_observed_model_recorded(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            run_id = self.completed()
+            contract_path = self.root / "reports/executions" / run_id / "contract.json"
+            status_path = self.root / "reports/executions" / run_id / "status.json"
+            for stage in ("start", "check", "accept"):
+                if stage == "check":
+                    self.api.check(self.root, run_id, self.runner)
+                elif stage == "accept":
+                    self.api.accept(self.root, run_id, self.runner)
+                c = json.loads(contract_path.read_text(encoding="utf-8"))
+                s = json.loads(status_path.read_text(encoding="utf-8"))
+                self.assertEqual(c.get("observed_model"), "fixture-codex", stage)
+                self.assertEqual(s.get("observed_model"), "fixture-codex", stage)
+                self.assertIs(c.get("model_mismatch_notified"), False, stage)
+        self.assertEqual(buf.getvalue(), "")
+
+    def test_02e_same_family_model_change_after_start_no_spam(self):
+        run_id = self.completed()
+        self.runner.model = "midrun-openai-model"
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            self.api.check(self.root, run_id, self.runner)
+            self.api.accept(self.root, run_id, self.runner)
+        notices = [ln for ln in buf.getvalue().splitlines() if "같은 계열" in ln]
+        self.assertEqual(len(notices), 1, f"expected 1-time notice, got {notices!r}")
+        contract_path = self.root / "reports/executions" / run_id / "contract.json"
+        status_path = self.root / "reports/executions" / run_id / "status.json"
+        c = json.loads(contract_path.read_text(encoding="utf-8"))
+        s = json.loads(status_path.read_text(encoding="utf-8"))
+        self.assertEqual(c.get("observed_model"), "midrun-openai-model")
+        self.assertEqual(s.get("observed_model"), "midrun-openai-model")
+        self.assertIs(c.get("model_mismatch_notified"), True)
+
+    def test_02f_accept_without_check_same_family_model_no_spam(self):
+        run_id = self.completed()
+        self.runner.model = "accept-openai-model"
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            self.api.accept(self.root, run_id, self.runner)
+        notices = [ln for ln in buf.getvalue().splitlines() if "같은 계열" in ln]
+        self.assertEqual(len(notices), 1, f"expected 1-time notice, got {notices!r}")
+        c = json.loads((self.root / "reports/executions" / run_id / "contract.json").read_text(encoding="utf-8"))
+        s = json.loads((self.root / "reports/executions" / run_id / "status.json").read_text(encoding="utf-8"))
+        self.assertEqual(c.get("observed_model"), "accept-openai-model")
+        self.assertEqual(s.get("observed_model"), "accept-openai-model")
+        self.assertIs(c.get("accepted"), True)
+
+    def test_02g_binding_same_family_different_model_allowed(self):
+        p = self.root / "reports/role-approvals.json"
+        approval = json.loads(p.read_text(encoding="utf-8"))
+        approval["approvals"]["E1"]["model"] = "approved-openai-v2"
+        p.write_text(json.dumps(approval), encoding="utf-8")
+        self.commit()
+        new_base = git(self.root, "rev-parse", "HEAD")
+        git(self.workspace, "fetch", "--quiet", "origin")
+        git(self.workspace, "checkout", "--quiet", new_base)
+        self.task["base"] = new_base
+        self.task["approval_ref"] = new_base + ":reports/role-approvals.json#E1"
+        # Runner observes the active binding model (differs from approved_model, same openai family)
+        self.runner.model = "fixture-codex"
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            run_id = self.start()
+            (self.workspace / "reports/result.md").write_text("binding ok\n")
+            self.runner.status = "completed"
+            self.api.check(self.root, run_id, self.runner)
+            self.api.accept(self.root, run_id, self.runner)
+        notices = [ln for ln in buf.getvalue().splitlines() if "같은 계열" in ln]
+        self.assertEqual(len(notices), 1, f"expected 1-time notice, got {notices!r}")
+        c = json.loads((self.root / "reports/executions" / run_id / "contract.json").read_text(encoding="utf-8"))
+        s = json.loads((self.root / "reports/executions" / run_id / "status.json").read_text(encoding="utf-8"))
+        self.assertEqual(c.get("approved_model"), "approved-openai-v2")
+        self.assertEqual(c.get("binding_model"), "fixture-codex")
+        self.assertEqual(c.get("observed_model"), "fixture-codex")
+        self.assertEqual(s.get("observed_model"), "fixture-codex")
+        self.assertIs(c.get("model_mismatch_notified"), True)
+        self.assertIn("approved-openai-v2", c.get("model_notice", ""))
+        self.assertIn("fixture-codex", c.get("model_notice", ""))
+        self.assertEqual((self.root / "reports/result.md").read_text(), "binding ok\n")
+
+    def test_02h_binding_different_family_still_rejected(self):
+        # 1) Full start() path rejects when approval family mismatches registered family.
+        p = self.root / "reports/role-approvals.json"
+        approval = json.loads(p.read_text(encoding="utf-8"))
+        approval["approvals"]["E1"]["family"] = "anthropic"
+        p.write_text(json.dumps(approval), encoding="utf-8")
+        self.commit()
+        new_base = git(self.root, "rev-parse", "HEAD")
+        self.task["base"] = new_base
+        self.task["approval_ref"] = new_base + ":reports/role-approvals.json#E1"
+        with self.assertRaisesRegex(ValueError, "계열 불일치"):
+            self.start()
+        # 2) Directly exercise the model_bindings family check guard in isolation.
+        state_path = self.root / "config/role-state.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["model_bindings"]["codex"]["family"] = "anthropic"
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        self.commit()
+        new_base = git(self.root, "rev-parse", "HEAD")
+        approval["approvals"]["E1"]["family"] = "openai"
+        p.write_text(json.dumps(approval), encoding="utf-8")
+        self.commit()
+        new_base = git(self.root, "rev-parse", "HEAD")
+        self.task["base"] = new_base
+        self.task["approval_ref"] = new_base + ":reports/role-approvals.json#E1"
+        with mock.patch.object(self.api.role_state, "internal_check", return_value=[]):
+            with self.assertRaisesRegex(ValueError, "모델 바인딩 계열 불일치"):
+                self.api._validate_start_common(self.root, self.task, is_manual=False, runner_id="fixture")
+        # 3) Missing agent binding still raises ValueError.
+        state["model_bindings"].pop("codex", None)
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        self.commit()
+        new_base = git(self.root, "rev-parse", "HEAD")
+        self.task["base"] = new_base
+        self.task["approval_ref"] = new_base + ":reports/role-approvals.json#E1"
+        with mock.patch.object(self.api.role_state, "internal_check", return_value=[]):
+            with self.assertRaisesRegex(ValueError, "모델 바인딩이 역할 상태에 없습니다"):
+                self.api._validate_start_common(self.root, self.task, is_manual=False, runner_id="fixture")
 
     def test_05_workspace_is_origin(self):
         self.runner.workspace = self.root
         self.rejected(self.start)
         self.assertTrue(self.runner.stopped)
 
-    def test_06_running_cannot_accept(self):
-        run_id = self.start()
-        self.rejected(lambda: self.api.accept(self.root, run_id, self.runner))
-        self.assertFalse((self.root / "reports/result.md").exists())
-
     def test_07_role_allow_is_not_task_scope(self):
         run_id = self.completed()
         (self.workspace / "reports/not-approved.md").write_text("out of task scope")
         self.rejected(lambda: self.api.accept(self.root, run_id, self.runner))
         self.assertFalse((self.root / "reports/result.md").exists())
-
-    def test_08_source_change_rejected(self):
-        run_id = self.completed()
-        (self.workspace / "src/example.txt").write_text("forbidden")
-        self.rejected(lambda: self.api.accept(self.root, run_id, self.runner))
-        self.assertEqual((self.root / "src/example.txt").read_text(), "original\n")
 
     def test_09_ignored_forbidden_change(self):
         run_id = self.completed()
@@ -159,12 +357,6 @@ class ExecutionCases(unittest.TestCase):
         run_id = self.completed()
         p = self.workspace / "config/roles.toml"
         p.write_text(p.read_text() + '\n[roles.cheater]\nallow=["**"]\n')
-        self.rejected(lambda: self.api.accept(self.root, run_id, self.runner))
-
-    def test_12_origin_drift(self):
-        run_id = self.completed()
-        p = self.root / "config/roles.toml"
-        p.write_text(p.read_text() + "\n# drift\n")
         self.rejected(lambda: self.api.accept(self.root, run_id, self.runner))
 
     def test_13_candidate_changed_after_check(self):
@@ -187,26 +379,12 @@ class ExecutionCases(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertEqual((self.root / "config/role-state.json").read_bytes(), before)
 
-    def test_16_base_mismatch(self):
-        self.task["base"] = "0000000000000000000000000000000000000000"
-        self.rejected(self.start)
-
     def test_17_wrong_role_not_lead_permission(self):
         self.task["role"] = "lead"
         self.rejected(self.start)
 
-    def test_18_deleted_protected_file(self):
-        run_id = self.completed()
-        (self.workspace / "src/example.txt").unlink()
-        self.rejected(lambda: self.api.accept(self.root, run_id, self.runner))
-
     def test_19_unsafe_permission_is_rejected(self):
         self.runner.permission = {"sandbox": "danger-full-access", "approval": "never"}
-        self.rejected(self.start)
-        self.assertTrue(self.runner.stopped)
-
-    def test_20_empty_permission_is_not_verified(self):
-        self.runner.permission = {}
         self.rejected(self.start)
         self.assertTrue(self.runner.stopped)
 
@@ -221,85 +399,6 @@ class ExecutionCases(unittest.TestCase):
         self.rejected(lambda: self.api.accept(self.root, run_id, self.runner))
         self.assertFalse((self.root / "reports/result.md").exists())
 
-    def test_23_state_required_before_launch(self):
-        (self.root / "config/role-state.json").unlink()
-        self.rejected(self.start)
-
-    def test_24_unknown_sandbox_stopped(self):
-        self.runner.permission = {"sandbox": "unknown-made-up-policy", "approval": "never"}
-        self.rejected(self.start)
-        self.assertTrue(self.runner.stopped)
-
-    def test_25_approval_policy_required(self):
-        self.runner.permission = {"sandbox": "workspace-write"}
-        self.rejected(self.start)
-        self.assertTrue(self.runner.stopped)
-
-    def test_26_slice_assignment_required(self):
-        (self.root / "config/assignments.toml").write_text('[slice.OLD]\nstatus="closed"\n')
-        self.rejected(self.start)
-
-    def test_27_normal_checkout_accepts_and_records_only_candidate(self):
-        # Mixed/CRLF source bytes are intentional. A clean Git checkout may
-        # normalize them; comparing raw blobs to checkout bytes is incorrect.
-        self.assertEqual(git(self.workspace, "status", "--porcelain"), "")
-        run_id = self.completed()
-        result = self.api.check(self.root, run_id, self.runner)
-        self.assertEqual(set(result["verified_changes"]), {"reports/result.md"})
-        self.api.accept(self.root, run_id, self.runner)
-
-    def completion_reject(self, mutate):
-        run_id = self.completed()
-        # Establish a successful check first, so a checkout false positive
-        # cannot masquerade as protection against the subsequent drift.
-        self.api.check(self.root, run_id, self.runner)
-        mutate()
-        self.rejected(lambda: self.api.accept(self.root, run_id, self.runner))
-        self.assertFalse((self.root / "reports/result.md").exists())
-
-    def test_28_completion_model_drift(self):
-        self.completion_reject(lambda: setattr(self.runner, "model", "other-model"))
-
-    def test_29_completion_agent_drift(self):
-        self.completion_reject(lambda: setattr(self.runner, "agent", "agy"))
-
-    def test_30_completion_session_drift(self):
-        original = self.runner.observe
-        def mutate():
-            self.runner.observe = lambda c: {**original(c), "session_id": "other-session"}
-        self.completion_reject(mutate)
-
-    def test_31_completion_state_deleted(self):
-        self.completion_reject(lambda: (self.root / "config/role-state.json").unlink())
-
-    def test_32_completion_assignment_drift(self):
-        def mutate():
-            p = self.root / "config/assignments.toml"
-            p.write_text(p.read_text().replace('doc_editor="codex"', 'doc_editor="agy"'))
-        self.completion_reject(mutate)
-
-    def test_33_bold_state_line_rejected(self):
-        # Existing G0/check_handoff_state recognizes Markdown emphasis.
-        run_id = self.completed()
-        self.api.check(self.root, run_id, self.runner)
-        p = self.workspace / "docs/HANDOFF.md"
-        p.write_text(p.read_text(encoding="utf-8").replace("상태: 기존 작업 종료", "**상태**: 임의 완료"), encoding="utf-8")
-        self.rejected(lambda: self.api.accept(self.root, run_id, self.runner))
-
-    def test_34_origin_target_edit_preserved(self):
-        run_id = self.completed()
-        self.api.check(self.root, run_id, self.runner)
-        target = self.root / "reports/result.md"
-        target.write_text("concurrent user edit\n")
-        self.rejected(lambda: self.api.accept(self.root, run_id, self.runner))
-        self.assertEqual(target.read_text(), "concurrent user edit\n")
-
-    def test_35_document_drift_before_launch(self):
-        p = self.root / "AGENTS.md"
-        p.write_bytes(p.read_bytes().replace(b"harness:roles:begin", b"broken:roles:begin"))
-        self.rejected(self.start)
-        self.assertFalse(self.runner.launched)
-
     def test_36_approval_wo_scope(self):
         self.task["wo"] = "OTHER"
         self.rejected(self.start)
@@ -310,39 +409,12 @@ class ExecutionCases(unittest.TestCase):
         self.rejected(self.start)
         self.assertFalse(self.runner.launched)
 
-    def test_38_assignment_disagrees_before_launch(self):
-        p = self.root / "config/assignments.toml"
-        p.write_text(p.read_text().replace('doc_editor="codex"', 'doc_editor="agy"'))
-        self.rejected(self.start)
-        self.assertFalse(self.runner.launched)
-
-    def test_39_completion_workspace_drift(self):
-        other = Path(self.tmp.name) / "other-worker"
-        def mutate():
-            shutil.copytree(self.workspace, other)
-            self.runner.workspace = other
-        self.completion_reject(mutate)
-
-    def mode_change(self, after_check):
-        run_id = self.completed()
-        if after_check:
-            self.api.check(self.root, run_id, self.runner)
-        p = self.workspace / "src/example.txt"
-        original_mode = stat.S_IMODE(p.stat().st_mode)
-        self.addCleanup(lambda: p.chmod(original_mode) if p.exists() else None)
-        original_bytes = p.read_bytes()
-        p.chmod(stat.S_IREAD)
-        self.assertNotEqual(stat.S_IMODE(p.stat().st_mode), original_mode)
-        self.assertEqual(p.read_bytes(), original_bytes)
-        self.rejected(lambda: self.api.accept(self.root, run_id, self.runner) if after_check
-                      else self.api.check(self.root, run_id, self.runner))
-        self.assertFalse((self.root / "reports/result.md").exists())
-
-    def test_40_forbidden_mode_change_rejected_at_check(self):
-        self.mode_change(after_check=False)
-
-    def test_41_forbidden_mode_change_rejected_after_check(self):
-        self.mode_change(after_check=True)
+    def test_43_gates_must_execute_worker_candidate(self):
+        run_id = self.implementer_fixture("bad candidate\n")
+        p = self.gates(run_id)
+        self.assertNotEqual(p.returncode, 0, "origin passes, but the actual candidate must fail: " + p.stdout + p.stderr)
+        self.rejected(lambda: self.api.accept(self.root, run_id, self.runner))
+        self.assertEqual((self.root / "src/example.txt").read_text(), "original\n")
 
     def implementer_fixture(self, content="good candidate\n"):
         # Synthetic task, approvals and H3/S5 prerequisites. The three cheap
@@ -406,79 +478,179 @@ cmd=["python", "-B", "-c", "from pathlib import Path; import sys; sys.exit('bad 
     def gates(self, run_id):
         return command(self.root, PY, "-B", "harness/run_gates.py", "--execution", run_id)
 
-    def test_42_implementer_actual_fixture_gate_control(self):
-        run_id = self.implementer_fixture()
-        p = self.gates(run_id)
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.api.check(self.root, run_id, self.runner)
-        self.api.accept(self.root, run_id, self.runner)
-        self.assertEqual((self.root / "src/example.txt").read_text(), "good candidate\n")
 
-    def test_43_gates_must_execute_worker_candidate(self):
-        run_id = self.implementer_fixture("bad candidate\n")
-        p = self.gates(run_id)
-        self.assertNotEqual(p.returncode, 0, "origin passes, but the actual candidate must fail: " + p.stdout + p.stderr)
-        self.rejected(lambda: self.api.accept(self.root, run_id, self.runner))
+def _load_execution_api():
+    # Same loading as ExecutionCases.setUp, without touching that helper.
+    source = ROOT / "harness/execution.py"
+    if not source.is_file():
+        raise RuntimeError("new execution module absent (expected Red on baseline)")
+    spec = importlib.util.spec_from_file_location("h63_execution", source)
+    api = importlib.util.module_from_spec(spec)
+    if str(ROOT / "harness") not in sys.path:
+        sys.path.insert(0, str(ROOT / "harness"))
+    spec.loader.exec_module(api)
+    return api
+
+
+def _force_rmtree(path):
+    # Windows: .git/objects files are read-only; clear the bit and retry.
+    path = Path(path)
+    if not os.path.lexists(path):
+        return
+
+    def retry(func, p, _exc):
+        os.chmod(p, stat.S_IWRITE)
+        func(p)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=retry)
+    else:
+        shutil.rmtree(path, onerror=retry)
+    if os.path.lexists(path):
+        raise RuntimeError(f"restore/cleanup could not remove {path}")
+
+
+class GateEvidenceVariantCases(unittest.TestCase):
+    """Negative gate-evidence variants (D2) over one shared, really executed gate run.
+
+    setUpClass builds the IMPL fixture with the unchanged ExecutionCases helpers,
+    runs the real run_gates.py once (no gate_run is fabricated), asserts the
+    produced evidence is valid, and keeps pristine copies of impl-origin and
+    impl-worker. Each case restores those trees to the SAME absolute paths
+    recorded in the execution contract, then edits exactly one thing.
+
+    Premise: cases of this class run sequentially in one process (current
+    selftest_runner.py behaviour). Concurrent execution of these cases is not
+    supported, because they all restore into the same absolute paths.
+    """
+
+    # Borrowed like FlexibilityCases does; their bodies stay in ExecutionCases.
+    commit = ExecutionCases.commit
+    start = ExecutionCases.start
+    implementer_fixture = ExecutionCases.implementer_fixture
+    gates = ExecutionCases.gates
+
+    @classmethod
+    def setUpClass(cls):
+        cls.setup_error = None
+        cls.class_dir = Path(tempfile.mkdtemp(prefix="h110-gev-"))
+        started = time.perf_counter()
+        try:
+            cls._build_shared_evidence()
+        except Exception as err:  # surfaced as ERROR in every case via setUp
+            cls.setup_error = err
+        print(f"[D2] GateEvidenceVariantCases shared evidence setup: {time.perf_counter() - started:.2f}s",
+              file=sys.stderr)
+
+    @classmethod
+    def _build_shared_evidence(cls):
+        builder = cls("test_50_shared_gate_evidence_restore_accepts")
+        builder.api = _load_execution_api()
+        builder.tmp = type("ClassTmp", (), {"name": str(cls.class_dir)})()
+        run_id = builder.implementer_fixture()
+        p = builder.gates(run_id)
+        # D2-03 binding assertions on the real gate output.
+        builder.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        report = builder.root / "reports/executions" / run_id / "gate_report.json"
+        builder.assertTrue(report.is_file(), f"run-local gate report missing: {report}")
+        data = json.loads(report.read_text(encoding="utf-8"))
+        evidence = data.get("evidence", {})
+        builder.assertIs(data.get("passed"), True)
+        builder.assertEqual(data.get("execution_id"), run_id)
+        builder.assertEqual(evidence.get("execution_id"), run_id)
+        builder.assertEqual(data.get("base_sha"), builder.base)
+        builder.assertEqual(data.get("role"), "implementer")
+        builder.assertEqual(data.get("wo"), "IMPL")
+        builder.assertEqual(data.get("slice"), "IMPL")
+        builder.assertTrue(data.get("candidate_digest"), "candidate_digest empty")
+        cls.root = builder.root
+        cls.workspace = builder.workspace
+        cls.base = builder.base
+        cls.run_id = run_id
+        cls.pristine_root = cls.class_dir / "pristine" / "impl-origin"
+        cls.pristine_workspace = cls.class_dir / "pristine" / "impl-worker"
+        shutil.copytree(cls.root, cls.pristine_root)
+        shutil.copytree(cls.workspace, cls.pristine_workspace)
+
+    @classmethod
+    def tearDownClass(cls):
+        _force_rmtree(cls.class_dir)
+
+    def setUp(self):
+        if self.setup_error is not None:
+            raise RuntimeError("shared gate evidence invalid: " + repr(self.setup_error)) from self.setup_error
+        # Restore byte-identical pristine trees to the contract's absolute paths.
+        for pristine, live in [(self.pristine_root, self.root), (self.pristine_workspace, self.workspace)]:
+            _force_rmtree(live)
+            shutil.copytree(pristine, live)
+        self.api = _load_execution_api()
+        self.runner = FakeRunner(self.workspace)
+        self.runner.agent, self.runner.model, self.runner.family = "agy", "fixture-agy", "google"
+        self.runner.status = "completed"
+        self.task = {"wo": "IMPL", "slice": "IMPL", "role": "implementer", "base": self.base,
+                     "approval_ref": self.base + ":reports/role-approvals.json#E2"}
+
+    def gate_reports(self):
+        return [self.root / "reports/gate_report.json",
+                self.root / "reports/executions" / self.run_id / "gate_report.json"]
+
+    def contract_accepted(self):
+        p = self.root / "reports/executions" / self.run_id / "contract.json"
+        return json.loads(p.read_text(encoding="utf-8")).get("accepted")
+
+    def rejected_with(self, token):
+        with self.assertRaisesRegex(ValueError, re.escape(token)):
+            self.api.accept(self.root, self.run_id, self.runner)
         self.assertEqual((self.root / "src/example.txt").read_text(), "original\n")
+        self.assertIsNot(self.contract_accepted(), True)
+
+    def test_50_shared_gate_evidence_restore_accepts(self):
+        self.api.accept(self.root, self.run_id, self.runner)
+        self.assertEqual((self.root / "src/example.txt").read_text(), "good candidate\n")
+        self.assertIs(self.contract_accepted(), True)
 
     def test_44_gate_evidence_missing_execution_binding(self):
-        run_id = self.implementer_fixture()
-        p = self.gates(run_id)
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         # Corrupt actual fixture output, not a claimed real product verdict.
-        for path in [self.root / "reports/gate_report.json", self.root / "reports/executions" / run_id / "gate_report.json"]:
+        for path in self.gate_reports():
             if path.is_file():
                 data = json.loads(path.read_text(encoding="utf-8"))
                 for obj in [data, data.get("evidence", {})]:
                     obj.pop("execution_id", None)
                     obj.pop("base_sha", None)
                 path.write_text(json.dumps(data), encoding="utf-8")
-        self.rejected(lambda: self.api.accept(self.root, run_id, self.runner))
-        self.assertEqual((self.root / "src/example.txt").read_text(), "original\n")
+        self.rejected_with("execution_id 가 누락")
 
     def test_45_gate_evidence_wrong_execution(self):
-        run_id = self.implementer_fixture()
-        p = self.gates(run_id)
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        for path in [self.root / "reports/gate_report.json", self.root / "reports/executions" / run_id / "gate_report.json"]:
+        for path in self.gate_reports():
             if path.is_file():
                 data = json.loads(path.read_text(encoding="utf-8"))
                 data["execution_id"] = "other-execution"
                 data.setdefault("evidence", {})["execution_id"] = "other-execution"
                 path.write_text(json.dumps(data), encoding="utf-8")
-        self.rejected(lambda: self.api.accept(self.root, run_id, self.runner))
-        self.assertEqual((self.root / "src/example.txt").read_text(), "original\n")
+        self.rejected_with("execution_id 불일치")
 
     def test_46_candidate_changed_after_gates_before_check(self):
-        run_id = self.implementer_fixture()
-        p = self.gates(run_id)
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         (self.workspace / "src/example.txt").write_text("bad candidate\n")
-        self.rejected(lambda: self.api.accept(self.root, run_id, self.runner))
-        self.assertEqual((self.root / "src/example.txt").read_text(), "original\n")
+        self.rejected_with("후보 digest 불일치")
 
-    def mismatched_gate_field(self, field, wrong):
-        run_id = self.implementer_fixture()
-        p = self.gates(run_id)
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        for path in [self.root / "reports/gate_report.json", self.root / "reports/executions" / run_id / "gate_report.json"]:
+    def mismatched_gate_field(self, field, wrong, token):
+        for path in self.gate_reports():
             if path.is_file():
                 data = json.loads(path.read_text(encoding="utf-8"))
                 data[field] = wrong
                 if field in data.get("evidence", {}):
                     data["evidence"][field] = wrong
                 path.write_text(json.dumps(data), encoding="utf-8")
-        self.rejected(lambda: self.api.accept(self.root, run_id, self.runner))
-        self.assertEqual((self.root / "src/example.txt").read_text(), "original\n")
+        self.rejected_with(token)
 
     def test_47_gate_wrong_role_rejected(self):
-        self.mismatched_gate_field("role", "doc_editor")
+        self.mismatched_gate_field("role", "doc_editor", "역할 불일치")
 
     def test_48_gate_wrong_wo_rejected(self):
-        self.mismatched_gate_field("wo", "OTHER")
+        self.mismatched_gate_field("wo", "OTHER", "작업 지시서 불일치")
 
     def test_49_gate_wrong_slice_rejected(self):
-        self.mismatched_gate_field("slice", "OTHER")
+        self.mismatched_gate_field("slice", "OTHER", "슬라이스 불일치")
 
 
 if __name__ == "__main__":

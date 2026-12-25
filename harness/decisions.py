@@ -1,6 +1,5 @@
 """결정 기록 관리 및 일괄 승인 전개 도구 (WO-H93, HD-83).
 
-계약: dev/WO-H93.md §계약 2
 - expand: clarify 옵트아웃 패키지를 읽어 결정 기록에 D-## 블록으로 기계적 전개
 """
 
@@ -14,6 +13,11 @@ import re
 import sys
 from pathlib import Path
 from typing import NamedTuple
+
+try:
+    from harness.textio import configure_stdio, read_lf_text
+except ImportError:  # harness/ 를 sys.path 에 두고 실행할 때
+    from textio import configure_stdio, read_lf_text
 
 try:
     from harness.workspace import is_valid_exact_path
@@ -68,9 +72,8 @@ def norm_hash(text: str) -> str:
 
 
 def read_package_text(path: Path) -> str:
-    """패키지를 바이트로 읽어 엄격한 UTF-8 로 풀고 CRLF 만 LF 로 바꾼다 — 단독 CR · 잘못된 바이트를 같은 판으로 보지 않게
-    (마일스톤 검토 A03). 잘못된 UTF-8 은 UnicodeDecodeError."""
-    return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    """패키지를 엄격한 UTF-8 로 읽고 CRLF 만 LF 로 바꾼다 (textio.read_lf_text, 마일스톤 검토 A03)."""
+    return read_lf_text(path)
 
 
 def format_approval(approval: str) -> str:
@@ -408,6 +411,7 @@ def cmd_expand(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    configure_stdio()
     parser = DecisionsArgumentParser(prog="decisions")
     subparsers = parser.add_subparsers(dest="subcommand", required=True)
 

@@ -12,29 +12,87 @@ from __future__ import annotations
 import argparse
 import datetime
 import io
+import os
 import re
 import subprocess
 import sys
 import tarfile
+import tempfile
 from pathlib import Path
 
 HARNESS_ROOT = Path(__file__).resolve().parents[1]
 OWNED_PATHS = ["harness", "adapters", "templates", "config", "docs"]
 ROOT_FILES = [".gitignore", ".gitattributes"]
+COMMON_ROLE_DIR = Path("templates") / "roles" / "common"
+BEGIN = "<!-- harness:roles:begin -->"
+END = "<!-- harness:roles:end -->"
 
 
-def validate(target_path: Path, package_name: str, roles_preset: str | None) -> list[str]:
+def _configure_stdio_replace() -> None:
+    """한국어 Windows 콘솔에서도 안내 글이 깨지거나 오류로 멈추지 않게 한다."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, ValueError, OSError):
+                pass
+
+
+def check_python_version() -> bool:
+    """프로젝트를 만들기 전에 Python 3.12+ 여부를 확인하고 찾는 방법을 알린다."""
+    if sys.version_info >= (3, 12):
+        return True
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
+    print(
+        f"오류: Python 3.12+ 가 필요합니다 (현재 {py_ver}). 프로젝트를 만들지 않았습니다.\n"
+        "설치된 Python 3.12+ 찾기 및 다시 실행:\n"
+        "  Windows: py --list  →  py -3.12 harness/new_project.py <대상 폴더> --package <이름>\n"
+        "  macOS/Linux: which python3.12  →  python3.12 harness/new_project.py <대상 폴더> --package <이름>",
+        file=sys.stderr,
+    )
+    return False
+
+
+def _check_git_identity() -> list[str]:
+    with tempfile.TemporaryDirectory() as tmp:
+        env = os.environ.copy()
+        env.pop("GIT_DIR", None)
+        env.pop("GIT_WORK_TREE", None)
+        env["GIT_CEILING_DIRECTORIES"] = str(Path(tmp).resolve().parent)
+        for var in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
+            proc = subprocess.run(
+                ["git", "var", var],
+                cwd=tmp, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace"
+            )
+            if proc.returncode != 0:
+                return [
+                    "--commit 옵션은 git 작성자 설정(user.name / user.email)이 필요합니다. 먼저 실행:\n"
+                    '  git config --global user.name "이름"\n'
+                    '  git config --global user.email "이메일"'
+                ]
+    return []
+
+
+def validate(
+    target_path: Path, package_name: str, roles_preset: str | None, commit: bool = False
+) -> list[str]:
     errors: list[str] = []
 
     # 검사 ①: 하네스 저장소의 harness · adapters · templates · config · docs 에 커밋 안 된 변경 · 추적 안 된 파일
     status_proc = subprocess.run(
         ["git", "status", "--porcelain", "--", *OWNED_PATHS],
-        cwd=HARNESS_ROOT, capture_output=True, text=True
+        cwd=HARNESS_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace"
     )
     if status_proc.returncode != 0:
         errors.append(f"git status 실패: {status_proc.stderr.strip()}")
     elif status_proc.stdout.strip():
-        errors.append(f"하네스 저장소 경로({', '.join(OWNED_PATHS)})에 커밋 안 된 변경이나 추적 안 된 파일이 있습니다")
+        dirty_lines = [line for line in status_proc.stdout.splitlines() if line.strip()]
+        shown = ", ".join(line.strip() for line in dirty_lines[:5])
+        extra = f" 외 {len(dirty_lines) - 5}건" if len(dirty_lines) > 5 else ""
+        errors.append(
+            f"하네스 저장소 경로({', '.join(OWNED_PATHS)})에 커밋 안 된 변경이나 추적 안 된 파일이 있습니다: "
+            f"{shown}{extra}"
+        )
 
     # 검사 ②: 대상이 있고 비어 있지 않음 (빈 폴더는 됨)
     if target_path.exists():
@@ -59,10 +117,14 @@ def validate(target_path: Path, package_name: str, roles_preset: str | None) -> 
         else:
             cat_proc = subprocess.run(
                 ["git", "cat-file", "-e", f"HEAD:templates/roles/{roles_preset}/preset.toml"],
-                cwd=HARNESS_ROOT, capture_output=True, text=True
+                cwd=HARNESS_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace"
             )
             if cat_proc.returncode != 0:
                 errors.append(f"역할 프리셋 '{roles_preset}' 이 templates/roles 에 없습니다")
+
+    # 검사 ⑥: --commit 옵션 시 git 작성자 설정 사전 확인
+    if commit:
+        errors.extend(_check_git_identity())
 
     return errors
 
@@ -71,7 +133,7 @@ def copy_head_files(target_path: Path) -> bool:
     all_targets = OWNED_PATHS + ROOT_FILES
     tree_proc = subprocess.run(
         ["git", "ls-tree", "--name-only", "HEAD", "--", *all_targets],
-        cwd=HARNESS_ROOT, capture_output=True, text=True
+        cwd=HARNESS_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace"
     )
     if tree_proc.returncode != 0:
         print(f"오류: git ls-tree 실패: {tree_proc.stderr.strip()}", file=sys.stderr)
@@ -141,14 +203,70 @@ def render_project_templates(target_path: Path, package_name: str, harness_ref: 
         return False
 
 
+def install_common_role_docs(target_path: Path) -> bool:
+    common_dir = target_path / COMMON_ROLE_DIR
+    if not common_dir.is_dir():
+        print(f"오류: 공통 안내문 디렉터리가 없습니다: {common_dir}", file=sys.stderr)
+        return False
+    md_files = sorted(f for f in common_dir.glob("*.md") if f.is_file())
+    if not md_files:
+        print(f"오류: 공통 안내문 파일이 없습니다: {common_dir}", file=sys.stderr)
+        return False
+
+    begin_b = BEGIN.encode("utf-8")
+    end_b = END.encode("utf-8")
+    try:
+        for mf in md_files:
+            dest = target_path / mf.name
+            if dest.exists() and not dest.is_file():
+                print(f"오류: 대상 파일 '{dest.name}' 이 일반 파일이 아닙니다", file=sys.stderr)
+                return False
+            doc_content = mf.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+            section_b = f"{BEGIN}\n{doc_content}\n{END}\n".encode("utf-8")
+            if not dest.exists():
+                dest.write_bytes(section_b)
+                continue
+            curr_b = dest.read_bytes()
+            if b"\x00" in curr_b:
+                print(f"오류: 기존 파일 '{dest.name}' 이 UTF-8 이 아닙니다", file=sys.stderr)
+                return False
+            try:
+                curr_b.decode("utf-8")
+            except UnicodeDecodeError:
+                print(f"오류: 기존 파일 '{dest.name}' 이 UTF-8 이 아닙니다", file=sys.stderr)
+                return False
+            idx_begin = curr_b.find(begin_b)
+            idx_end = curr_b.find(end_b)
+            if idx_begin != -1 and idx_end != -1 and idx_end >= idx_begin:
+                new_b = curr_b[:idx_begin] + section_b.rstrip(b"\n") + curr_b[idx_end + len(end_b):]
+            else:
+                work_b = curr_b
+                if work_b and not work_b.endswith(b"\n"):
+                    work_b += b"\n"
+                if work_b and not (work_b.endswith(b"\n\n") or work_b.endswith(b"\r\n\r\n")):
+                    work_b += b"\n"
+                new_b = work_b + section_b
+            dest.write_bytes(new_b)
+        return True
+    except Exception as e:
+        print(f"오류: 공통 안내문 설치 실패: {e}", file=sys.stderr)
+        return False
+
+
 def setup_git_repo(target_path: Path, upstream_arg: str | None) -> bool:
-    init_proc = subprocess.run(["git", "init", "-b", "main"], cwd=target_path, capture_output=True, text=True)
+    init_proc = subprocess.run(
+        ["git", "init", "-b", "main"], cwd=target_path, capture_output=True, text=True, encoding="utf-8", errors="replace"
+    )
     if init_proc.returncode != 0:
-        fallback = subprocess.run(["git", "init"], cwd=target_path, capture_output=True, text=True)
+        fallback = subprocess.run(
+            ["git", "init"], cwd=target_path, capture_output=True, text=True, encoding="utf-8", errors="replace"
+        )
         if fallback.returncode != 0:
             print(f"오류: git init 실패: {fallback.stderr.strip()}", file=sys.stderr)
             return False
-        co = subprocess.run(["git", "checkout", "-b", "main"], cwd=target_path, capture_output=True, text=True)
+        co = subprocess.run(
+            ["git", "checkout", "-b", "main"], cwd=target_path, capture_output=True, text=True, encoding="utf-8", errors="replace"
+        )
         if co.returncode != 0:
             print(f"오류: git checkout -b main 실패: {co.stderr.strip()}", file=sys.stderr)
             return False
@@ -158,7 +276,7 @@ def setup_git_repo(target_path: Path, upstream_arg: str | None) -> bool:
     else:
         origin_proc = subprocess.run(
             ["git", "remote", "get-url", "origin"],
-            cwd=HARNESS_ROOT, capture_output=True, text=True
+            cwd=HARNESS_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace"
         )
         if origin_proc.returncode == 0 and origin_proc.stdout.strip():
             upstream_url = origin_proc.stdout.strip()
@@ -167,7 +285,7 @@ def setup_git_repo(target_path: Path, upstream_arg: str | None) -> bool:
 
     remote_proc = subprocess.run(
         ["git", "remote", "add", "upstream", upstream_url],
-        cwd=target_path, capture_output=True, text=True
+        cwd=target_path, capture_output=True, text=True, encoding="utf-8", errors="replace"
     )
     if remote_proc.returncode != 0:
         print(f"오류: git remote add upstream 실패: {remote_proc.stderr.strip()}", file=sys.stderr)
@@ -176,6 +294,10 @@ def setup_git_repo(target_path: Path, upstream_arg: str | None) -> bool:
 
 
 def main() -> int:
+    _configure_stdio_replace()
+    if not check_python_version():
+        return 1
+
     ap = argparse.ArgumentParser(description="새 프로젝트 만들기")
     ap.add_argument("target", help="대상 폴더 경로")
     ap.add_argument("--package", required=True, help="프로젝트 패키지 이름 (^[a-z_][a-z0-9_]*$)")
@@ -187,7 +309,7 @@ def main() -> int:
     target_path = Path(args.target).resolve()
 
     # P1: 먼저 모두 검사
-    errors = validate(target_path, args.package, args.roles)
+    errors = validate(target_path, args.package, args.roles, commit=args.commit)
     if errors:
         for err in errors:
             print(f"오류: {err}", file=sys.stderr)
@@ -202,7 +324,7 @@ def main() -> int:
         # HEAD 커밋 해시 구하기 (B9: rev-parse 실패 검사)
         head_proc = subprocess.run(
             ["git", "rev-parse", "HEAD"],
-            cwd=HARNESS_ROOT, capture_output=True, text=True
+            cwd=HARNESS_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace"
         )
         if head_proc.returncode != 0:
             print(f"오류: git rev-parse HEAD 실패: {head_proc.stderr.strip()}", file=sys.stderr)
@@ -244,7 +366,12 @@ def main() -> int:
             print("대상 폴더가 일부만 만들어졌다. 지우고 다시 실행", file=sys.stderr)
             return 1
 
-        # P7: --roles <프리셋> 이 있으면 harness/roles.py --preset <프리셋> 실행
+        # P6.5: 프리셋 여부와 관계없이 공통 안내문(AGENTS.md · CLAUDE.md) 설치
+        if not install_common_role_docs(target_path):
+            print("대상 폴더가 일부만 만들어졌다. 지우고 다시 실행", file=sys.stderr)
+            return 1
+
+        # P7: --roles <프리셋> 이 있으면 harness/roles.py --preset <프리셋> 실행 (에이전트 등록 전용)
         if args.roles:
             roles_step = subprocess.run(
                 [sys.executable, "harness/roles.py", "--preset", args.roles],
@@ -260,7 +387,7 @@ def main() -> int:
             # 작성자는 사용자 git 설정을 그대로 쓴다. 없으면 커밋이 실패하고 이유를 출력한다 (가짜 작성자를 만들지 않는다)
             add_proc = subprocess.run(
                 ["git", "add", "-A"],
-                cwd=target_path, capture_output=True, text=True
+                cwd=target_path, capture_output=True, text=True, encoding="utf-8", errors="replace"
             )
             if add_proc.returncode != 0:
                 print(f"오류: git add 실패: {add_proc.stderr.strip()}", file=sys.stderr)
@@ -268,7 +395,7 @@ def main() -> int:
             commit_msg = f"init: project from agent-harness {head_full[:7]}"
             commit_proc = subprocess.run(
                 ["git", "commit", "-m", commit_msg],
-                cwd=target_path, capture_output=True, text=True
+                cwd=target_path, capture_output=True, text=True, encoding="utf-8", errors="replace"
             )
             if commit_proc.returncode != 0:
                 err = commit_proc.stderr.strip() or commit_proc.stdout.strip()
@@ -281,13 +408,39 @@ def main() -> int:
             print("대상 폴더가 일부만 만들어졌다. 지우고 다시 실행", file=sys.stderr)
         return 1
 
-    # P8: 다음 단계 출력
-    next_steps = []
+    # P8: 다음 단계 출력 (PowerShell 5.1 / bash 공용: 줄당 명령 1개)
+    next_steps = [f'프로젝트 폴더로 이동: cd "{target_path}"']
     if not args.commit:
-        next_steps.append("생성된 파일을 확인하고 첫 커밋: git add -A && git commit -m \"init\"")
-    next_steps.append("프로젝트 원격(origin) 추가 및 푸시: git remote add origin <주소> && git push -u origin main")
-    next_steps.append("Spec Kit 초기화: specify init --here && specify preset add --dev templates/sdd/preset --priority 1")
-    next_steps.append("역할 프리셋 확인: python harness/roles.py --list\n     (적용: python harness/roles.py --preset <이름> [--slice <ID>])")
+        next_steps.append(
+            "생성된 파일을 확인하고 첫 커밋:\n"
+            "     git add -A\n"
+            '     git commit -m "init"'
+        )
+    next_steps.append(
+        "어댑터 환경 설치 및 도구 상태 점검 (Python 기준, macOS/Linux는 python3 — 설치 끝에서 doctor.py 를 자동 실행한다):\n"
+        "     python adapters/python/setup_env.py --dry-run\n"
+        "     python adapters/python/setup_env.py"
+    )
+    if not args.roles:
+        next_steps.append(
+            "(선택) 첫 슬라이스 역할 배정 (공통 안내문 AGENTS.md · CLAUDE.md 는 이미 설치됨):\n"
+            "     python harness/roles.py --list\n"
+            "     python harness/roles.py --preset <이름> --slice <ID>"
+        )
+    else:
+        next_steps.append(
+            f"첫 슬라이스 역할 배정: python harness/roles.py --preset {args.roles} --slice <ID>"
+        )
+    next_steps.append(
+        "(선택) Spec Kit 초기화 (비대화형):\n"
+        "     specify init --here --force --non-interactive --integration <연동> --ignore-agent-tools\n"
+        "     specify preset add --dev templates/sdd/preset --priority 1"
+    )
+    next_steps.append(
+        "(선택) 프로젝트 원격(origin) 추가 및 푸시:\n"
+        "     git remote add origin <주소>\n"
+        "     git push -u origin main"
+    )
 
     print("\n다음 단계:")
     for idx, step in enumerate(next_steps, 1):

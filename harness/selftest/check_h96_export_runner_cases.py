@@ -1,4 +1,10 @@
-"""WO-H96: 배포 러너·호환 진입점과 제외 경로 검사 회귀."""
+"""WO-H96, WO-H121: 배포 러너·호환 진입점과 제외 경로 검사 회귀.
+
+정본 계약 명세: dev/SPEC-h121-h1-export-contract.md
+검증 조항:
+- C-EXP-05: 배포 부산물 격리 및 클린 빌드 (임시 파일 *.out 미잔류)
+- C-EXP-01: 정본 및 미러 생성 원칙 (배포 러너 및 단일 커밋 미러 회귀)
+"""
 from __future__ import annotations
 
 import importlib.util
@@ -26,6 +32,7 @@ class ExportRunner(unittest.TestCase):
             func(path)
         for fail in (False, True):
             extra = {"harness/selftest_runner.py": (ROOT / "harness/selftest_runner.py").read_text(encoding="utf-8"),
+                     "harness/textio.py": (ROOT / "harness/textio.py").read_text(encoding="utf-8"),
                      "harness/selftest_weights.json": "{}\n"}
             if fail:
                 extra["harness/selftest/check_bad.py"] = "raise SystemExit(3)\n"

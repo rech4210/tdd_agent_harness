@@ -97,3 +97,28 @@ def test_matches_independent_oracle(q):
     got = price_for(q)
     assert (got.total.value, got.rule_id) == oracle(q)  # 원시 값으로 비교
 ```
+
+## 변이 테스트(mutmut 3)와 Hypothesis 프로필
+
+mutmut 3 은 `conftest.py` 를 불러온 **뒤**에 `MUTANT_UNDER_TEST` 환경변수를 설정한다. 따라서 `conftest.py` 안에서는 `os.environ.get("MUTANT_UNDER_TEST")` 로 변이 실행 여부를 판별할 수 없고, 대신 `"mutmut" in sys.modules` 로 판별한다.
+
+변이 실행 때 성질 테스트 속도를 안정적으로 줄이려면 테스트 파일마다 작은 `max_examples` 를 하드코딩하지 말고(한 자리 `max_examples` 는 G0 우회 패턴에 걸린다), `conftest.py` 에 Hypothesis 프로필을 등록하고 `"mutmut" in sys.modules` 일 때 프로필 이름으로 불러온다(`derandomize=True` 로 재현성 유지):
+
+```python
+# tests/conftest.py (또는 프로젝트 테스트 루트 conftest.py)
+import sys
+from hypothesis import settings
+
+settings.register_profile(
+    "mutmut",
+    max_examples=20,
+    derandomize=True,
+    deadline=None,
+)
+
+if "mutmut" in sys.modules:
+    settings.load_profile("mutmut")
+```
+
+- 일반 테스트 실행(G2)에서는 기본 프로필(`max_examples` 기본값)로 충분히 탐색하고, 변이 테스트(G6)에서만 `"mutmut"` 프로필이 적용된다.
+- 개별 테스트 파일에는 작은 `max_examples` 를 직접 적지 않는다.

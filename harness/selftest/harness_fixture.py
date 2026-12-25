@@ -43,6 +43,23 @@ def copy_default_config(dst_config_dir: Path | str, default_config: Path = DEFAU
             shutil.copy2(p, dst_dir / p.name)
 
 
+def block_family_pairs(config_dir: Path | str, pairs: list[tuple[str, str]]) -> None:
+    """기본 설정은 계열 쌍을 막지 않는다(WO-H213). 거부를 검사하는 사례가 '막는 계열 쌍을 켠 프로젝트'를 만들 때 쓴다.
+    roles.toml 의 `pairs = []` 를 주어진 쌍으로 바꾸고, 같은 쌍을 advisory_pairs 에서 뺀다(겹치면 [설정] 위반)."""
+    import re
+
+    f = Path(config_dir) / "roles.toml"
+    text = f.read_text(encoding="utf-8")
+    if "pairs = []" not in text:
+        raise ValueError("roles.toml 에 'pairs = []' 줄이 없다")
+    body = ", ".join(f'["{a}", "{b}"]' for a, b in pairs)
+    text = text.replace("pairs = []", f"pairs = [{body}]", 1)
+    for a, b in pairs:
+        for x, y in ((a, b), (b, a)):
+            text = re.sub(rf'^\s*\["{x}",\s*"{y}"\],?[^\n]*\n', "", text, flags=re.M)
+    f.write_text(text, encoding="utf-8", newline="\n")
+
+
 def copy_harness_tree(dst: Path | str, root: Path = ROOT) -> None:
     dst_path = Path(dst)
     root_path = Path(root)

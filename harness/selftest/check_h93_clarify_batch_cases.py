@@ -561,10 +561,34 @@ def main() -> int:
         ok, bad = gate(r)
         case("E19 승인 원문의 줄바꿈은 공백 하나 — 머리 줄 한 줄 · 게이트 통과",
              p.returncode == 0 and '승인 원문: "OK 진행해"' in dec(r) and ok, f"{bad} {dec(r)[-300:]}")
+
+        # ---------------- H193: 손으로 쓴 결정 행 거부 메시지가 expand 와 패키지 경로를 안내 ----------------
+        def hint_ok(bad: list[str], tag: str) -> bool:
+            hit = [x for x in bad if tag in x]
+            return bool(hit) and all("python harness/decisions.py expand" in x and "reports/clarify/B-NN.md" in x for x in hit)
+
+        r = expanded("h193a")
+        tamper(r, "| Q1 |", "| Q9 |")
+        ok, bad = gate(r)
+        case("H193-a 패키지에 없는 Q 행 → 메시지가 expand · 패키지 경로를 안내", not ok and hint_ok(bad, "패키지에 없는 질문 ID"), str(bad))
+        r = expanded("h193b")
+        tamper(r, "| Q2 |", "| Q1 |")
+        ok, bad = gate(r)
+        case("H193-b 중복 Q 행 → 메시지가 expand · 패키지 경로를 안내", not ok and hint_ok(bad, "중복된 질문 행"), str(bad))
+        r = expanded("h193c")
+        _f = r / "reports" / "decisions.md"
+        _f.write_text(re.sub(r"\| \*\*(D-\d+)\*\* \| Q1 \|", r"| \1 | Q1 |", _f.read_text(encoding="utf-8")), encoding="utf-8")
+        ok, bad = gate(r)
+        case("H193-c D-## 형식이 아닌 행 ID → 메시지가 expand · 패키지 경로를 안내", not ok and hint_ok(bad, "행 ID가"), f"{ok} {bad} {dec(r)[-900:]}")
+        r = project("h193d")
+        (r / "specs" / "s1").mkdir(parents=True)
+        (r / "specs" / "s1" / "spec.md").write_text("# S1\n\n## Clarifications\n\n- Q: 빈 제목? → A: 거부\n", encoding="utf-8")
+        ok, bad = gate(r, checks=("clarifications",))
+        case("H193-d D- 또는 H 표시 없는 명확화 → 메시지가 expand · 패키지 경로를 안내", not ok and hint_ok(bad, "[명확화]"), str(bad))
     finally:
         shutil.rmtree(base, ignore_errors=True)
 
-    bad_ = [x for x in results if not x[1]]
+    bad_ =[x for x in results if not x[1]]
     for name, good, detail in results:
         print(f"{'OK ' if good else 'BAD'} {name}{('  — ' + detail) if detail and not good else ''}")
     print(f"\n{len(results) - len(bad_)}/{len(results)} 통과")

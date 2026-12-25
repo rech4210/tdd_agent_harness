@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PY = sys.executable
 BEGIN = "<!-- harness:roles:begin -->"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from harness_fixture import copy_default_config
+from harness_fixture import block_family_pairs, copy_default_config
 
 
 def make_repo(base: Path, name: str) -> Path:
@@ -93,14 +93,19 @@ def main() -> int:
     results: list[tuple[str, bool, str]] = []
     base = Path(tempfile.mkdtemp(prefix="wizard-case-"))
     try:
-        # W01 기본값 그대로 = --preset 과 같은 결과
+        # W01 기본값 그대로 = --preset 과 같은 결과 (안내 문서 미생성 · 기존 문서 보존)
         a = make_repo(base, "w01a")
         b = make_repo(base, "w01b")
+        existing_guide = "# 기존 안내\n\n메모\n"
+        (a / "AGENTS.md").write_text(existing_guide, encoding="utf-8", newline="\n")
+        (b / "AGENTS.md").write_text(existing_guide, encoding="utf-8", newline="\n")
         p = ask(a, answers(a, "codex-lead", {}))
         q = subprocess.run([PY, "harness/roles.py", "--preset", "codex-lead"], cwd=b, capture_output=True, text=True,
                            encoding="utf-8")
-        results.append(("W01 프리셋 기본값 그대로 → --preset 과 같은 파일 (에이전트 · 안내 문서)",
-                         p.returncode == 0 and q.returncode == 0 and snapshot(a) == snapshot(b) and (a / "AGENTS.md").exists(),
+        results.append(("W01 프리셋 기본값 그대로 → --preset 과 같은 파일 (안내 문서 미생성 · 기존 문서 보존)",
+                         p.returncode == 0 and q.returncode == 0 and snapshot(a) == snapshot(b)
+                         and (a / "AGENTS.md").read_text(encoding="utf-8") == existing_guide
+                         and not (a / "CLAUDE.md").exists(),
                          p.stdout[-300:] + p.stderr[-300:]))
 
         # W02 로컬 모델 에이전트 추가 + 구현자로 배정 + 슬라이스
@@ -115,8 +120,11 @@ def main() -> int:
 
         # W03 분리 위반 → 거부, 무변경
         r = make_repo(base, "w03")
+        # WO-H213: 기본값은 계열 쌍을 막지 않는다 — 막는 쌍을 켠 프로젝트에서 거부를 본다
+        block_family_pairs(r / "config", [("test_author", "mutation_auditor")])
         before = snapshot(r)
-        p = ask(r, answers(r, "codex-lead", {"implementer": "codex"}, "S1"))
+        # 막는 쌍 test_author(codex) ↔ mutation_auditor (WO-H212: implementer↔adversary 는 권장 쌍이라 거부 사례가 아니다)
+        p = ask(r, answers(r, "codex-lead", {"mutation_auditor": "codex"}, "S1"))
         results.append(("W03 분리 위반 답 → 종료 코드 1, 무변경", p.returncode == 1 and clean(p) and snapshot(r) == before,
                          p.stdout[-300:] + p.stderr[-300:]))
 
@@ -174,10 +182,10 @@ def main() -> int:
         results.append(("W10 계열 형식 오류 → 종료 코드 1, 무변경", p.returncode == 1 and clean(p) and snapshot(r) == before,
                          p.stdout[-300:] + p.stderr[-300:]))
 
-        # W11 프리셋 번호로 고르기 (정렬 순서 1 = claude-lead)
+        # W11 프리셋 번호로 고르기 (정렬 순서 1 = agy-lead; HW-19 test_author = agy)
         r = make_repo(base, "w11")
         p = ask(r, answers(r, "1", {}, "S1"))
-        results.append(("W11 프리셋을 번호로 (1 = 이름순 첫 프리셋)", p.returncode == 0 and slice_of(r, "S1").get("test_author") == "claude",
+        results.append(("W11 프리셋을 번호로 (1 = 이름순 첫 프리셋)", p.returncode == 0 and slice_of(r, "S1").get("test_author") == "agy",
                          p.stdout[-300:] + p.stderr[-300:]))
 
         # W12 이미 등록된 에이전트를 다른 계열로 추가 → 거부

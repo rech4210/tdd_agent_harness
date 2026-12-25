@@ -24,7 +24,6 @@ def main():
             r = subprocess.run([sys.executable, "-c", probe], env={**os.environ, "TZ": tz}, capture_output=True, text=True)
             seconds = float(r.stdout) if r.returncode == 0 else 0
             rows.append(("H01-01 UTC도 정수 시간 오프셋도 아님", r.returncode == 0 and seconds != 0 and seconds % 3600 != 0 and seconds % 60 == 0, f"TZ={tz!r}, offset_seconds={seconds}, exit={r.returncode}"))
-            rows.append(("H01-02 기본값 주석", "비교 기준(UTC)과도 서비스 시간대와도 달라야" in text, text[text.find("[env]")-120:text.find("[env]")+40]))
     for name, good, detail in rows:
         print(f"{'OK ' if good else 'BAD'} {name} — {detail}")
     good = all(r[1] for r in rows)

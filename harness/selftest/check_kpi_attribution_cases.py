@@ -99,13 +99,7 @@ def main() -> int:
         case("C03 기록된 test_author · spec_author 실행(cause=implementer) → max_rounds 산정 1 (구현자 실행만)",
              w23.get("max_rounds 산정 회차") == "1" and w23.get("구현자 원인 회차") == "1", str({c: w23.get(c) for c in CAUSE_COLS}))
 
-        # C04 (회귀 방지, H-04): 구현자 역할의 실행은 표시한 원인대로 센다
-        p = make_project(base, "cause-h04")
-        write_events(p, [gate_run(i, "WO-24", "implementer", "G2", cause=c)
-                         for i, c in enumerate(("implementer", "test", "harness", "implementer"))])
-        w24 = kpi_rows(p).get("WO-24", {})
-        case("C04 구현자 역할 · 원인 implementer/test/harness/implementer → 구현자 2 · 테스트 1 · 산정 2 (회귀 방지)",
-             [w24.get(c) for c in CAUSE_COLS] == ["2", "1", "2"], str({c: w24.get(c) for c in CAUSE_COLS}))
+        # C04 는 정본 check_kpi_cases.py H04-02 · H04-03 와 100% 중복되어 제거됨 (WO-H122 H2, DUP-01)
 
         # C05 (회귀 방지): 구현자 역할에서 --cause 를 빠뜨리면 지금처럼 구현자 원인
         p = make_project(base, "cause-impl-default")

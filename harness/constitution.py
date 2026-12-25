@@ -12,6 +12,10 @@ import tomllib
 from pathlib import Path
 
 from paths import CONFIG, ROOT
+try:
+    from harness import textio
+except ImportError:  # harness/ 를 sys.path 에 두고 실행할 때
+    import textio
 
 
 def render(config_dir: Path) -> str:
@@ -52,12 +56,27 @@ def render(config_dir: Path) -> str:
         elif not isinstance(rinfo["deny"], list):
             raise ValueError(f"역할 '{rname}'의 deny 가 목록이 아닙니다")
 
-    pairs = roles_data.get("separation", {}).get("pairs", [])
+    sep = roles_data.get("separation", {})
+    if not isinstance(sep, dict):
+        raise ValueError("roles.toml 의 separation 은 테이블이어야 합니다")
+    pairs = sep.get("pairs", [])
     if not isinstance(pairs, list):
         raise ValueError("roles.toml 의 separation.pairs 는 목록이어야 합니다")
     for p in pairs:
         if not isinstance(p, list) or len(p) != 2 or not all(isinstance(x, str) and x.strip() for x in p):
             raise ValueError(f"separation.pairs 항목은 문자열 두 개짜리 목록이어야 합니다: {p}")
+    advisory_pairs = sep.get("advisory_pairs", [])
+    if not isinstance(advisory_pairs, list):
+        raise ValueError("roles.toml 의 separation.advisory_pairs 는 목록이어야 합니다")
+    for p in advisory_pairs:
+        if not isinstance(p, list) or len(p) != 2 or not all(isinstance(x, str) and x.strip() for x in p):
+            raise ValueError(f"separation.advisory_pairs 항목은 문자열 두 개짜리 목록이어야 합니다: {p}")
+    session_pairs = sep.get("session_pairs", [])
+    if not isinstance(session_pairs, list):
+        raise ValueError("roles.toml 의 separation.session_pairs 는 목록이어야 합니다")
+    for p in session_pairs:
+        if not isinstance(p, list) or len(p) != 2 or not all(isinstance(x, str) and x.strip() for x in p):
+            raise ValueError(f"separation.session_pairs 항목은 문자열 두 개짜리 목록이어야 합니다: {p}")
 
     lines: list[str] = [
         "<!-- 생성 파일: config/*.toml 에서 python harness/constitution.py --write 로 만든다. 직접 고치지 않는다 -->",
@@ -101,13 +120,15 @@ def render(config_dir: Path) -> str:
         lines.append(f"- {rname}: 허용({allow}) / 금지({deny})")
     lines.append("")
 
-    # 분리 쌍: 한 줄에 두 역할
-    pairs = roles_data.get("separation", {}).get("pairs", [])
-    if pairs:
+    # 분리 쌍: 막는 쌍 · 권장 쌍(경고 · 기록) · 세션 분리 쌍
+    if pairs or advisory_pairs or session_pairs:
         lines.append("### 역할 분리 제약")
         for p in pairs:
-            if len(p) >= 2:
-                lines.append(f"- {p[0]} ≠ {p[1]}: 다른 모델 계열")
+            lines.append(f"- {p[0]} ≠ {p[1]}: 다른 모델 계열")
+        for p in advisory_pairs:
+            lines.append(f"- {p[0]} ≠ {p[1]}: 다른 계열 권장 (같으면 경고 · 기록, 막지 않음)")
+        for p in session_pairs:
+            lines.append(f"- {p[0]} ≠ {p[1]}: 다른 세션 (같으면 막음)")
         lines.append("")
 
     # Governance: 규칙 변경 방법
@@ -133,6 +154,7 @@ def check(target: Path, config_dir: Path) -> tuple[bool, str]:
 
 
 def main() -> int:
+    textio.configure_stdio()
     default_out = ROOT / ".specify" / "memory" / "constitution.md"
 
     parser = argparse.ArgumentParser(description="헌법 생성 및 검사 도구")

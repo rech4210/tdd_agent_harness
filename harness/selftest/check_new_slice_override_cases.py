@@ -27,7 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_kpi_cases import ROOT, make_project  # noqa: E402
-from check_new_slice_cases import ARGS, ASSIGN, SLICES, run, sections  # noqa: E402
+from check_new_slice_cases import ARGS, ASSIGN, SLICES, copy_wo_template, run, sections  # noqa: E402
 
 
 def main() -> int:
@@ -55,6 +55,7 @@ def main() -> int:
     base = Path(tempfile.mkdtemp(prefix="nsover-"))
     try:
         p = make_project(base, "p")
+        copy_wo_template(p)
         (p / "config" / "slices.toml").write_text(SLICES, encoding="utf-8", newline="\n")
         (p / "config" / "assignments.toml").write_text(ASSIGN, encoding="utf-8", newline="\n")
         r = run(p, *ARGS)

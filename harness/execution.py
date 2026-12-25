@@ -41,13 +41,15 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import role_state
+import textio
+from paths import is_case_insensitive_fs
 from workspace import build_plan, is_valid_exact_path
 
 
 def _git(root: Path, *args: str) -> str:
     """Git 명령어 실행 헬퍼."""
     p = subprocess.run(
-        ["git", *args],
+        ["git", "-c", "core.quotepath=false", *args],
         cwd=root,
         capture_output=True,
         text=True,
@@ -88,20 +90,38 @@ def _robust_rmtree(path: Path) -> None:
     shutil.rmtree(path, onerror=on_error)
 
 
-def _match_any(path: str, globs: list[str]) -> bool:
+def _match_any(
+    path: str,
+    globs: list[str],
+    *,
+    case_insensitive: bool | None = None,
+    base: Path = REPO_ROOT,
+) -> bool:
     """단일 경로가 glob 목록 중 하나라도 일치하는지 검사한다."""
-    return any(fnmatch.fnmatch(path, g) for g in globs)
+    ci = is_case_insensitive_fs(base) if case_insensitive is None else case_insensitive
+    p = path.replace("\\", "/")
+    if ci:
+        pl = p.lower()
+        return any(fnmatch.fnmatchcase(pl, g.replace("\\", "/").lower()) for g in globs)
+    return any(fnmatch.fnmatchcase(p, g.replace("\\", "/")) for g in globs)
 
 
 def _hash_tree(dir_path: Path) -> dict[str, str]:
-    """디렉터리 내 모든 일반 파일의 상대 경로별 SHA-256 해시를 계산한다."""
+    """디렉터리 내 모든 일반 파일의 상대 경로별 SHA-256 해시를 계산한다.
+    config/agents.toml 만 승인 대상 지문을 쓴다 — 사용자가 /harness-models 로 바꾸는 model · effort ·
+    fallback · [sessions] 는 실행 중 바뀌어도 변조가 아니다(WO-H242). 다른 설정 파일은 그대로 원시 바이트 해시.
+    """
     hashes: dict[str, str] = {}
     if not dir_path.is_dir():
         return hashes
+    is_config = dir_path.name == "config"
     for p in sorted(dir_path.rglob("*")):
         if p.is_file() and ".git" not in p.parts:
             rel = p.relative_to(dir_path).as_posix()
-            hashes[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+            if is_config and rel == "agents.toml":
+                hashes[rel] = role_state.agents_approval_digest(p.read_bytes())
+            else:
+                hashes[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
     return hashes
 
 
@@ -157,11 +177,21 @@ def _read_execution_approval(root: Path, approval_ref: str, task: dict) -> dict:
     return app
 
 
+def _emit_model_notice_once(contract: dict, notice: str) -> None:
+    """같은 계열 내 모델 변경 안내를 실행당 1회만 stderr 에 출력하고 계약에 기록한다."""
+    if contract.get("model_mismatch_notified"):
+        return
+    print(f"[안내] {notice}", file=sys.stderr)
+    contract["model_mismatch_notified"] = True
+    contract["model_notice"] = notice
+
+
 def _validate_observation(obs: Any, contract: dict, is_completion: bool = False) -> str | None:
     """러너 관측치(observation) 공통 계약 검증.
     필수 키, sandbox(workspace-write/read-only), approval(never/on-request),
-    agent/model/family 일치, workspace 분리 및 디렉터리 존재 여부를 엄격히 확인한다.
-    완료 시점에는 source, agent, model, family, workspace, session_id, permission 의 불변성을 재검증한다.
+    agent/family 일치, workspace 분리 및 디렉터리 존재 여부를 엄격히 확인한다.
+    같은 계열 내 model 불일치는 차단하지 않고 실행당 1회 비차단 안내로 기록한다.
+    완료 시점에는 source, agent, family, workspace, session_id, permission 의 불변성을 재검증한다.
     """
     if not isinstance(obs, dict):
         return "러너 관측치(observation)가 딕셔너리가 아닙니다"
@@ -197,8 +227,6 @@ def _validate_observation(obs: Any, contract: dict, is_completion: bool = False)
 
     if obs.get("agent") != contract.get("agent"):
         return f"에이전트 불일치: 관측 '{obs.get('agent')}' != 계약 '{contract.get('agent')}'"
-    if obs.get("model") != contract.get("model"):
-        return f"모델 불일치: 관측 '{obs.get('model')}' != 계약 '{contract.get('model')}'"
     if obs.get("family") != contract.get("family"):
         return f"계열 불일치: 관측 '{obs.get('family')}' != 계약 '{contract.get('family')}'"
 
@@ -237,6 +265,13 @@ def _validate_observation(obs: Any, contract: dict, is_completion: bool = False)
             return f"완료 시점 권한 드리프트: 관측 {obs.get('permission')} != 시작 {contract.get('permission')}"
         if "source" in contract and obs.get("source") != contract.get("source"):
             return f"완료 시점 source 드리프트: 관측 '{obs.get('source')}' != 시작 '{contract.get('source')}'"
+
+    if obs.get("model") != contract.get("model"):
+        _emit_model_notice_once(
+            contract,
+            f"같은 계열({obs.get('family')}) 모델 변경 허용 (관측): "
+            f"계약 '{contract.get('model')}' -> 관측 '{obs.get('model')}' (에이전트 '{obs.get('agent')}')",
+        )
 
     return None
 
@@ -718,8 +753,8 @@ def _run_trusted_gates(
         _robust_rmtree(tmp_dir)
 
 
-def _run_trusted_ga_in_copy(root: Path) -> None:
-    """공유 락 안에서 신뢰 복사본을 통해 GA (check_assignments.py) 를 사전 실행한다.
+def _run_trusted_ga_in_copy(root: Path, task: dict | None = None) -> None:
+    """공유 락 안에서 신뢰 복사본을 통해 GA (check_assignments.py) 및 implementer GT 를 사전 실행한다.
     원본 작업 트리에 출력이나 __pycache__ 를 만들지 않는다.
     """
     tmp_dir = Path(tempfile.mkdtemp(prefix="h63-ga-"))
@@ -733,6 +768,7 @@ def _run_trusted_ga_in_copy(root: Path) -> None:
                 shutil.rmtree(dst_d, ignore_errors=True)
                 shutil.copytree(src_d, dst_d)
 
+        # 1. GA (check_assignments.py)
         ga_script = tmp_repo / "harness" / "check_assignments.py"
         if not ga_script.is_file():
             raise ValueError("GA 검사 스크립트(harness/check_assignments.py)가 없습니다")
@@ -750,6 +786,83 @@ def _run_trusted_ga_in_copy(root: Path) -> None:
             raise ValueError(
                 f"GA (역할 배정 제약) 사전 검사 실패:\n{(p_ga.stdout + p_ga.stderr).strip()}"
             )
+
+        # 2. GT 사전 검사 (WO-H99: implementer 공통 시작에서 현재 원본 HEAD의 신뢰 복사본으로 설정된 GT 검사)
+        if task and task.get("role") == "implementer":
+            gates_file = tmp_repo / "config" / "gates.toml"
+            if not gates_file.is_file():
+                gates_file = tmp_repo / "harness" / "gates.toml"
+
+            has_gt = False
+            if gates_file.is_file():
+                try:
+                    gates_doc = tomllib.loads(gates_file.read_text(encoding="utf-8"))
+                    gates_list = gates_doc.get("gate", [])
+                    has_gt = isinstance(gates_list, list) and any(
+                        isinstance(g, dict) and g.get("id", "").strip() == "GT"
+                        for g in gates_list
+                    )
+                except Exception:
+                    has_gt = True
+
+            if has_gt:
+                run_script = tmp_repo / "harness" / "run_gates.py"
+                if not run_script.is_file():
+                    raise ValueError("GT 게이트 검사 실행 실패: harness/run_gates.py 가 없습니다.")
+
+                cmd = [
+                    sys.executable,
+                    "-B",
+                    str(run_script),
+                    "--role",
+                    "implementer",
+                    "--base",
+                    str(task.get("base", "")),
+                    "--slice",
+                    str(task.get("slice", "")),
+                    "--only",
+                    "GT",
+                ]
+                if task.get("wo"):
+                    cmd.extend(["--wo", str(task["wo"])])
+
+                rep_file = tmp_repo / "reports" / "gate_report.json"
+                if rep_file.exists():
+                    rep_file.unlink(missing_ok=True)
+
+                p_gt = subprocess.run(
+                    cmd,
+                    cwd=tmp_repo,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                )
+
+                rep_data: dict[str, Any] = {}
+                if rep_file.is_file():
+                    try:
+                        rep_data = json.loads(rep_file.read_text(encoding="utf-8"))
+                    except Exception:
+                        rep_data = {}
+
+                gt_res = next(
+                    (r for r in rep_data.get("gates", []) if isinstance(r, dict) and r.get("id") == "GT"),
+                    None,
+                )
+
+                # 임시 사본의 보고서 정리 (계약 5)
+                tmp_reports = tmp_repo / "reports"
+                if tmp_reports.is_dir():
+                    _robust_rmtree(tmp_reports)
+
+                if gt_res and gt_res.get("passed") is False:
+                    gt_detail = (gt_res.get("detail") or "").strip() or (p_gt.stderr.strip() or p_gt.stdout.strip())
+                    raise ValueError(f"GT 게이트 검사 실패:\n{gt_detail}")
+                elif p_gt.returncode != 0:
+                    err_out = (p_gt.stderr.strip() or p_gt.stdout.strip() or f"exit code {p_gt.returncode}")
+                    raise ValueError(f"GT 게이트 실행 오류:\n{err_out}")
     finally:
         _robust_rmtree(tmp_dir)
 
@@ -879,13 +992,21 @@ def _validate_start_common(
     if agent_name not in model_bindings:
         raise ValueError(f"에이전트 '{agent_name}' 의 모델 바인딩이 역할 상태에 없습니다.")
     binding = model_bindings[agent_name]
-    if binding.get("model") != app.get("model") or binding.get("family") != app.get("family"):
+    if binding.get("family") != app.get("family"):
         raise ValueError(
-            f"모델 바인딩 불일치: 상태 {binding} != 승인 (model={app.get('model')}, family={app.get('family')})"
+            f"모델 바인딩 계열 불일치: 상태 family='{binding.get('family')}' != 승인 family='{app.get('family')}'"
+        )
+    approved_model = app.get("model")
+    binding_model = binding.get("model")
+    model_notice: str | None = None
+    if binding_model != approved_model:
+        model_notice = (
+            f"같은 계열({app.get('family')}) 모델 변경 허용 (바인딩): "
+            f"승인 '{approved_model}' -> 바인딩 '{binding_model}' (에이전트 '{agent_name}')"
         )
 
-    # 신뢰 복사본에서 GA 실행하여 슬라이스 분리 위반 사전 차단
-    _run_trusted_ga_in_copy(root)
+    # 신뢰 복사본에서 GA 실행 및 구현자 GT 검사 (WO-H99)
+    _run_trusted_ga_in_copy(root, task)
 
     # implementer의 경우 step delegate 검증 필수 (건너뛰기 금지)
     if role == "implementer":
@@ -923,9 +1044,12 @@ def _validate_start_common(
     }
 
     origin_roles_hash = hashlib.sha256(roles_file.read_bytes()).hexdigest()
-    registered_agents_hash = hashlib.sha256(agents_file.read_bytes()).hexdigest()
+    registered_agents_hash = role_state.agents_approval_digest(agents_file.read_bytes())
     assignments_hash = hashlib.sha256(assignments_file.read_bytes()).hexdigest()
     origin_state_raw_hash = hashlib.sha256(state_file.read_bytes()).hexdigest()
+
+    if model_notice:
+        print(f"[안내] {model_notice}", file=sys.stderr)
 
     return {
         "role": role,
@@ -933,6 +1057,10 @@ def _validate_start_common(
         "head_sha": head_sha,
         "app": app,
         "state": state,
+        "approved_model": approved_model,
+        "binding_model": binding_model,
+        "model_notice": model_notice,
+        "model_mismatch_notified": bool(model_notice),
         "origin_roles_hash": origin_roles_hash,
         "registered_agents_hash": registered_agents_hash,
         "assignments_hash": assignments_hash,
@@ -972,6 +1100,9 @@ def start(root: Path, task: dict, runner: Any) -> str:
             "approval_ref": task["approval_ref"],
             "agent": app.get("agent"),
             "model": app.get("model"),
+            "approved_model": ctx["approved_model"],
+            "binding_model": ctx["binding_model"],
+            "model_mismatch_notified": ctx["model_mismatch_notified"],
             "family": app.get("family"),
             "runner": runner_id,
             "task_paths": app.get("paths", []),
@@ -993,13 +1124,15 @@ def start(root: Path, task: dict, runner: Any) -> str:
             "origin_start_snapshot": ctx["origin_start_snapshot"],
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
+        if ctx["model_notice"]:
+            contract["model_notice"] = ctx["model_notice"]
 
         contract_file = run_dir / "contract.json"
         status_file = run_dir / "status.json"
 
         status_data = {"run_id": run_id, "status": "running", "accepted": False, "mode": "strict"}
-        contract_file.write_text(json.dumps(contract, indent=2, ensure_ascii=False), encoding="utf-8")
-        status_file.write_text(json.dumps(status_data, indent=2, ensure_ascii=False), encoding="utf-8")
+        textio.write_text_lf(contract_file, json.dumps(contract, indent=2, ensure_ascii=False))
+        textio.write_text_lf(status_file, json.dumps(status_data, indent=2, ensure_ascii=False))
 
         # 5. 러너 launch 실행 및 관측치 검증 (post-launch)
         obs = None
@@ -1015,9 +1148,9 @@ def start(root: Path, task: dict, runner: Any) -> str:
             status_data["error"] = f"launch failed: {e}"
             if stop_err:
                 status_data["stop_error"] = str(stop_err)
-            status_file.write_text(json.dumps(status_data, indent=2, ensure_ascii=False), encoding="utf-8")
+            textio.write_text_lf(status_file, json.dumps(status_data, indent=2, ensure_ascii=False))
             contract["status"] = "failed"
-            contract_file.write_text(json.dumps(contract, indent=2, ensure_ascii=False), encoding="utf-8")
+            textio.write_text_lf(contract_file, json.dumps(contract, indent=2, ensure_ascii=False))
             raise
 
         # 관측치(observation) 검증
@@ -1032,9 +1165,9 @@ def start(root: Path, task: dict, runner: Any) -> str:
             status_data["error"] = obs_err
             if stop_err:
                 status_data["stop_error"] = str(stop_err)
-            status_file.write_text(json.dumps(status_data, indent=2, ensure_ascii=False), encoding="utf-8")
+            textio.write_text_lf(status_file, json.dumps(status_data, indent=2, ensure_ascii=False))
             contract["status"] = "failed"
-            contract_file.write_text(json.dumps(contract, indent=2, ensure_ascii=False), encoding="utf-8")
+            textio.write_text_lf(contract_file, json.dumps(contract, indent=2, ensure_ascii=False))
             raise ValueError(obs_err)
 
         # 워커 작업 공간 유효성, HEAD==base 및 Git clean 검증 후 실제 시작 파일 고정
@@ -1057,9 +1190,9 @@ def start(root: Path, task: dict, runner: Any) -> str:
             status_data["error"] = str(we)
             if stop_err:
                 status_data["stop_error"] = str(stop_err)
-            status_file.write_text(json.dumps(status_data, indent=2, ensure_ascii=False), encoding="utf-8")
+            textio.write_text_lf(status_file, json.dumps(status_data, indent=2, ensure_ascii=False))
             contract["status"] = "failed"
-            contract_file.write_text(json.dumps(contract, indent=2, ensure_ascii=False), encoding="utf-8")
+            textio.write_text_lf(contract_file, json.dumps(contract, indent=2, ensure_ascii=False))
             raise
 
         # 관측 성공 및 시작 스냅샷 영구 보존
@@ -1067,14 +1200,17 @@ def start(root: Path, task: dict, runner: Any) -> str:
         contract["session_id"] = obs.get("session_id")
         contract["permission"] = obs.get("permission")
         contract["source"] = obs.get("source")
+        contract["observed_model"] = obs.get("model")
         contract["worker_start_snapshot"] = worker_start_snapshot
-        contract_file.write_text(json.dumps(contract, indent=2, ensure_ascii=False), encoding="utf-8")
+        textio.write_text_lf(contract_file, json.dumps(contract, indent=2, ensure_ascii=False))
+        status_data["observed_model"] = obs.get("model")
+        textio.write_text_lf(status_file, json.dumps(status_data, indent=2, ensure_ascii=False))
 
     return run_id
 
 
 def start_manual(root: Path, task: dict, workspace: Path | str, note: str) -> str:
-    """수동 실행 경로를 위한 실행 계약을 등록한다. (외부 워커/Orca 실행 없음)"""
+    """수동 실행 경로를 위한 실행 계약을 등록한다. (외부 워커 실행 없음)"""
     root = Path(root).resolve()
 
     if not note or not isinstance(note, str) or not note.strip():
@@ -1172,7 +1308,14 @@ def start_manual(root: Path, task: dict, workspace: Path | str, note: str) -> st
                 raise ValueError("[격리:메타] modules 메타 디렉터리가 감지되었습니다.")
             if (git_dir / "refs" / "replace").exists():
                 raise ValueError("[격리:메타] refs/replace/ 참조 디렉터리가 감지되었습니다.")
-            p_rep = subprocess.run(["git", "for-each-ref", "refs/replace/"], cwd=ws_path, capture_output=True, text=True)
+            p_rep = subprocess.run(
+                ["git", "for-each-ref", "refs/replace/"],
+                cwd=ws_path,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
             if p_rep.returncode != 0 or p_rep.stdout.strip():
                 raise ValueError(f"[격리:메타] refs/replace/ 참조가 감지되었습니다: {p_rep.stdout.strip() or p_rep.stderr.strip()}")
 
@@ -1184,7 +1327,7 @@ def start_manual(root: Path, task: dict, workspace: Path | str, note: str) -> st
                     raise ValueError("[격리:parent] 원시 HEAD 커밋에 parent 헤더가 존재합니다.")
 
             # 3e. [격리:tree]
-            tree_out = _git_bytes(ws_path, "ls-tree", "-r", "-z", "HEAD")
+            tree_out = _git_bytes(ws_path, "-c", "core.quotepath=false", "ls-tree", "-r", "-z", "HEAD")
             worker_entries = []
             for item in tree_out.split(b"\0"):
                 if not item:
@@ -1213,13 +1356,13 @@ def start_manual(root: Path, task: dict, workspace: Path | str, note: str) -> st
             worker_head = _git(ws_path, "rev-parse", "HEAD")
             worker_root_tree = _git(ws_path, "rev-parse", "HEAD^{tree}")
 
-            ls_trees = _git(ws_path, "ls-tree", "-r", "-t", "HEAD")
+            ls_trees_raw = _git_bytes(ws_path, "-c", "core.quotepath=false", "ls-tree", "-r", "-t", "-z", "HEAD")
             tree_oids = set()
-            for line in ls_trees.splitlines():
-                if not line.strip():
+            for item in ls_trees_raw.split(b"\0"):
+                if not item:
                     continue
-                meta, _, _ = line.partition("\t")
-                parts = meta.split()
+                meta, _, _ = item.partition(b"\t")
+                parts = meta.decode("utf-8", errors="replace").split()
                 if len(parts) >= 3 and parts[1] == "tree":
                     tree_oids.add(parts[2])
 
@@ -1265,6 +1408,9 @@ def start_manual(root: Path, task: dict, workspace: Path | str, note: str) -> st
             "approval_ref": task["approval_ref"],
             "agent": app.get("agent"),
             "model": app.get("model"),
+            "approved_model": ctx["approved_model"],
+            "binding_model": ctx["binding_model"],
+            "model_mismatch_notified": ctx["model_mismatch_notified"],
             "family": app.get("family"),
             "runner": "manual",
             "task_paths": app.get("paths", []),
@@ -1300,13 +1446,15 @@ def start_manual(root: Path, task: dict, workspace: Path | str, note: str) -> st
             contract["worker_head"] = worker_head
             contract["worker_tree"] = worker_root_tree
             contract["plan_paths"] = [f["path"] for f in plan["files"]]
+        if ctx["model_notice"]:
+            contract["model_notice"] = ctx["model_notice"]
 
         contract_file = run_dir / "contract.json"
         status_file = run_dir / "status.json"
 
         status_data = {"run_id": run_id, "status": "running", "accepted": False, "mode": "manual"}
-        contract_file.write_text(json.dumps(contract, indent=2, ensure_ascii=False), encoding="utf-8")
-        status_file.write_text(json.dumps(status_data, indent=2, ensure_ascii=False), encoding="utf-8")
+        textio.write_text_lf(contract_file, json.dumps(contract, indent=2, ensure_ascii=False))
+        textio.write_text_lf(status_file, json.dumps(status_data, indent=2, ensure_ascii=False))
 
     return run_id
 
@@ -1365,8 +1513,13 @@ def _validate_origin_drift_with_handover(root: Path, contract: dict) -> None:
     if not agents_file.is_file():
         raise ValueError("원본 config/agents.toml 이 없습니다 (agent registry 없음 거부)")
 
-    ag_hash = hashlib.sha256(agents_file.read_bytes()).hexdigest()
-    if ag_hash != contract.get("registered_agents_hash"):
+    ag_bytes = agents_file.read_bytes()
+    # 승인 대상 지문으로 대조 (model · effort · fallback · [sessions] 변경은 드리프트 아님, WO-H242).
+    # 예전 판이 남긴 계약(원시 바이트 해시)은 원시 바이트가 같을 때만 통과
+    if contract.get("registered_agents_hash") not in (
+        role_state.agents_approval_digest(ag_bytes),
+        hashlib.sha256(ag_bytes).hexdigest(),
+    ):
         raise ValueError("원본 config/agents.toml 드리프트 감지")
 
     assignments_file = root / "config" / "assignments.toml"
@@ -1379,9 +1532,21 @@ def _validate_origin_drift_with_handover(root: Path, contract: dict) -> None:
     # 신뢰 디렉터리 변조 대조
     saved_trees = contract.get("trusted_sources_hash", {})
     for d in ("harness", "config", "adapters", "templates"):
-        cur_tree = _hash_tree(root / d)
-        if d in saved_trees and cur_tree != saved_trees[d]:
+        if d in saved_trees and not _trusted_tree_matches(root, d, saved_trees[d]):
             raise ValueError(f"신뢰 원본 디렉터리 변조 감지 ({d})")
+
+
+def _trusted_tree_matches(root: Path, d: str, saved: Any) -> bool:
+    """신뢰 디렉터리 지문 대조. 예전 판 계약은 config/agents.toml 을 원시 바이트 해시로 남겼다 —
+    그 계약은 원시 바이트로만 대조한다(새 계약은 승인 대상 지문, WO-H242)."""
+    cur_tree = _hash_tree(root / d)
+    if d == "config" and isinstance(saved, dict):
+        legacy = saved.get("agents.toml")
+        ag_path = root / "config" / "agents.toml"
+        if isinstance(legacy, str) and not legacy.startswith(role_state.AGENTS_DIGEST_PREFIX) and ag_path.is_file():
+            cur_tree = dict(cur_tree)
+            cur_tree["agents.toml"] = hashlib.sha256(ag_path.read_bytes()).hexdigest()
+    return cur_tree == saved
 
 
 def _validate_origin_target_snapshot(root: Path, file_keys: Any, orig_start_snap: dict[str, Any]) -> None:
@@ -1421,7 +1586,7 @@ def _validate_check_common(
 
     # 계약 5: [미제공 덮어쓰기] 검사 (보호 경로 및 origin_target_snapshot 검사보다 앞에 배치)
     if contract.get("base_mode") == "filtered":
-        base_tree_out = _git_bytes(root, "ls-tree", "-r", "-z", "--name-only", contract["base"])
+        base_tree_out = _git_bytes(root, "-c", "core.quotepath=false", "ls-tree", "-r", "-z", "--name-only", contract["base"])
         base_tree_paths_cf = {p.casefold() for p in base_tree_out.decode("utf-8", "replace").split("\0") if p}
         plan_cf = {p.casefold() for p in contract.get("plan_paths", [])}
         for f, action in changed_files.items():
@@ -1441,19 +1606,27 @@ def _validate_check_common(
     role_allow = role_rules.get("allow", [])
     role_deny = role_rules.get("deny", [])
     task_paths = contract.get("task_paths", [])
+    ci = is_case_insensitive_fs(root) or is_case_insensitive_fs(ws_path)
 
     for f, action in changed_files.items():
-        if f.startswith("config/") or f.startswith("templates/") or f.startswith("harness/") or f.startswith("adapters/"):
+        f_norm = f.replace("\\", "/")
+        f_cmp = f_norm.lower() if ci else f_norm
+        if f_cmp.startswith(("config/", "templates/", "harness/", "adapters/")):
             raise ValueError(f"보호 경로 무단 변경 거부: {f}")
-        if _match_any(f, role_deny):
+        if _match_any(f, role_deny, case_insensitive=ci):
             raise ValueError(f"역할 deny 정책 위반: {f} (role={contract['role']})")
-        if not _match_any(f, role_allow):
+        if not _match_any(f, role_allow, case_insensitive=ci):
             raise ValueError(f"역할 allow 정책 밖의 파일 변경: {f} (role={contract['role']})")
-        if not _match_any(f, task_paths):
+        if not _match_any(f, task_paths, case_insensitive=ci):
             raise ValueError(f"작업 승인 범위(task paths) 밖의 파일 변경: {f}")
 
         # HANDOFF 상태줄 정규화 비교
-        if f == "docs/HANDOFF.md" or f.endswith("HANDOFF.md"):
+        is_handoff = (
+            (f_cmp == "docs/handoff.md" or f_cmp.endswith("handoff.md"))
+            if ci
+            else (f_norm == "docs/HANDOFF.md" or f_norm.endswith("HANDOFF.md"))
+        )
+        if is_handoff:
             from adapters.tools.check_handoff_state import extract_state_lines
             base_b = _git_bytes(root, "show", f"{contract['base']}:{f}") if f in start_snap else b""
             cur_b = (ws_path / f).read_bytes() if (ws_path / f).is_file() else b""
@@ -1532,12 +1705,28 @@ def check(root: Path, run_id: str, runner: Any) -> dict:
     ws_path = Path(obs["workspace"]).resolve()
     verified_changes, cur_snap, gate_res = _validate_check_common(root, contract, ws_path)
 
+    observed_model = obs.get("model")
+    contract["observed_model"] = observed_model
     contract["verified_changes"] = verified_changes
     contract["verified_worker_snapshot"] = cur_snap
     contract["ga_result"] = gate_res["ga_output"]
     contract["g0_result"] = gate_res["g0_output"]
     contract["verified_at"] = datetime.now(timezone.utc).isoformat()
-    contract_file.write_text(json.dumps(contract, indent=2, ensure_ascii=False), encoding="utf-8")
+    textio.write_text_lf(contract_file, json.dumps(contract, indent=2, ensure_ascii=False))
+
+    status_file = run_dir / "status.json"
+    if status_file.is_file():
+        try:
+            status_data = json.loads(status_file.read_text(encoding="utf-8"))
+        except Exception:
+            status_data = {"run_id": run_id, "status": contract.get("status", "running"), "accepted": False}
+    else:
+        status_data = {"run_id": run_id, "status": contract.get("status", "running"), "accepted": False}
+    if contract.get("mode") and "mode" not in status_data:
+        status_data["mode"] = contract["mode"]
+    if observed_model is not None:
+        status_data["observed_model"] = observed_model
+    textio.write_text_lf(status_file, json.dumps(status_data, indent=2, ensure_ascii=False))
 
     return {
         "run_id": run_id,
@@ -1579,7 +1768,7 @@ def check_manual(root: Path, run_id: str, completion_note: str) -> dict:
     contract["static_validation"] = "passed"
     contract["runtime_verification"] = "unverified"
     contract["verified_at"] = datetime.now(timezone.utc).isoformat()
-    contract_file.write_text(json.dumps(contract, indent=2, ensure_ascii=False), encoding="utf-8")
+    textio.write_text_lf(contract_file, json.dumps(contract, indent=2, ensure_ascii=False))
 
     return {
         "run_id": run_id,
@@ -1751,12 +1940,14 @@ def _apply_accept_common(
         contract["accepted_at"] = datetime.now(timezone.utc).isoformat()
         if extra_contract_fields:
             contract.update(extra_contract_fields)
-        contract_file.write_text(json.dumps(contract, indent=2, ensure_ascii=False), encoding="utf-8")
+        textio.write_text_lf(contract_file, json.dumps(contract, indent=2, ensure_ascii=False))
 
         status_data = {"run_id": run_id, "status": "accepted", "accepted": True}
         if contract.get("mode"):
             status_data["mode"] = contract["mode"]
-        status_file.write_text(json.dumps(status_data, indent=2, ensure_ascii=False), encoding="utf-8")
+        if contract.get("observed_model") is not None:
+            status_data["observed_model"] = contract["observed_model"]
+        textio.write_text_lf(status_file, json.dumps(status_data, indent=2, ensure_ascii=False))
 
     except Exception as err:
         # 실패 시 이 명령이 변경한 파일만 안전하게 복구 (CAS 복구)
@@ -1803,9 +1994,9 @@ def _apply_accept_common(
         contract["status"] = "failed"
         contract["error"] = f"accept failed and rolled back: {err}"
         try:
-            contract_file.write_text(json.dumps(contract, indent=2, ensure_ascii=False), encoding="utf-8")
+            textio.write_text_lf(contract_file, json.dumps(contract, indent=2, ensure_ascii=False))
             status_data = {"run_id": run_id, "status": "failed", "accepted": False, "error": str(err)}
-            status_file.write_text(json.dumps(status_data, indent=2, ensure_ascii=False), encoding="utf-8")
+            textio.write_text_lf(status_file, json.dumps(status_data, indent=2, ensure_ascii=False))
         except Exception:
             pass
         raise
@@ -1857,14 +2048,19 @@ def accept(root: Path, run_id: str, runner: Any) -> dict:
 
         # 1. 러너 상태 및 권한 재확인
         obs = runner.observe(contract)
+        was_notified = bool(contract.get("model_mismatch_notified"))
         obs_err = _validate_observation(obs, contract, is_completion=True)
         if obs_err:
             raise ValueError(obs_err)
+        contract["observed_model"] = obs.get("model")
 
         # 2. check 가 선행되지 않았으면 check 실행
         if "verified_changes" not in contract:
+            if not was_notified and contract.get("model_mismatch_notified"):
+                textio.write_text_lf(contract_file, json.dumps(contract, indent=2, ensure_ascii=False))
             check(root, run_id, runner)
             contract = json.loads(contract_file.read_text(encoding="utf-8"))
+            contract["observed_model"] = obs.get("model")
 
         return _apply_accept_common(root, contract, contract_file, status_file)
 
@@ -1950,24 +2146,25 @@ def accept_manual(root: Path, run_id: str, review_note: str) -> dict:
 
 def main() -> int:
     """CLI 진입점."""
+    textio.configure_stdio()
     ap = argparse.ArgumentParser(description="실행 관리자 및 채택 도구 (WO-H63, WO-H64)")
     sub = ap.add_subparsers(dest="command")
 
-    p_start = sub.add_parser("start", help="실행 시작")
+    p_start = sub.add_parser("start", help="실행 시작 (CLI 제거됨 — manual-start 사용)")
     p_start.add_argument("--wo", required=True, help="작업 지시서 ID")
     p_start.add_argument("--slice", required=True, help="슬라이스 ID")
     p_start.add_argument("--role", required=True, help="역할")
     p_start.add_argument("--base", required=True, help="기준 커밋 SHA")
     p_start.add_argument("--approval-ref", required=True, help="승인 참조")
-    p_start.add_argument("--runner", default="orca", help="러너 (기본: orca)")
+    p_start.add_argument("--runner", default=None, help="제거된 CLI 러너 옵션 (manual-start 사용)")
 
-    p_check = sub.add_parser("check", help="산출물 검증")
+    p_check = sub.add_parser("check", help="산출물 검증 (CLI 제거됨 — manual-check 사용)")
     p_check.add_argument("--run", required=True, help="실행 ID")
-    p_check.add_argument("--runner", default="orca", help="러너 (기본: orca)")
+    p_check.add_argument("--runner", default=None, help="제거된 CLI 러너 옵션 (manual-check 사용)")
 
-    p_accept = sub.add_parser("accept", help="산출물 채택")
+    p_accept = sub.add_parser("accept", help="산출물 채택 (CLI 제거됨 — manual-accept 사용)")
     p_accept.add_argument("--run", required=True, help="실행 ID")
-    p_accept.add_argument("--runner", default="orca", help="러너 (기본: orca)")
+    p_accept.add_argument("--runner", default=None, help="제거된 CLI 러너 옵션 (manual-accept 사용)")
 
     p_mstart = sub.add_parser("manual-start", help="수동 실행 시작")
     p_mstart.add_argument("--wo", required=True, help="작업 지시서 ID")
@@ -2033,47 +2230,13 @@ def main() -> int:
             print(f"오류: 수동 실행 채택 실패: {e}", file=sys.stderr)
             return 1
 
-    from adapters.tools.orca_execution import get_runner
-
-    try:
-        runner_obj = get_runner(args.runner, root=root)
-    except Exception as e:
-        print(f"오류: 러너 초기화 실패: {e}", file=sys.stderr)
+    if args.command in ("start", "check", "accept"):
+        print(
+            f"오류: CLI '{args.command}' 명령의 외부 러너 실행은 제거되었습니다. "
+            f"수동 실행 경로('manual-{args.command}': manual-start · manual-check · manual-accept)를 사용하세요.",
+            file=sys.stderr,
+        )
         return 1
-
-    if args.command == "start":
-        task = {
-            "wo": args.wo,
-            "slice": args.slice,
-            "role": args.role,
-            "base": args.base,
-            "approval_ref": args.approval_ref,
-        }
-        try:
-            run_id = start(root, task, runner_obj)
-            print(f"실행 시작 완료: run_id={run_id}")
-            return 0
-        except Exception as e:
-            print(f"오류: 실행 시작 실패: {e}", file=sys.stderr)
-            return 1
-
-    elif args.command == "check":
-        try:
-            res = check(root, args.run, runner_obj)
-            print(f"실행 검증 완료: {res}")
-            return 0
-        except Exception as e:
-            print(f"오류: 검증 실패: {e}", file=sys.stderr)
-            return 1
-
-    elif args.command == "accept":
-        try:
-            res = accept(root, args.run, runner_obj)
-            print(f"실행 채택 완료: {res}")
-            return 0
-        except Exception as e:
-            print(f"오류: 채택 실패: {e}", file=sys.stderr)
-            return 1
 
     return 0
 

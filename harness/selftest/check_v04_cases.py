@@ -127,8 +127,9 @@ def r_cases(results: list[tuple[str, bool, str]]) -> None:
     missing = [name for name in readonly if r[name].get("lock_exempt") is not True]
     results.append(("R01 역할 틀: 읽기 전용 역할(adversary · mutation_auditor · reviewer) lock_exempt = true",
                     "adversary" in readonly and not missing, f"빠짐={missing}"))
-    pairs = {frozenset(p) for p in roles.get("separation", {}).get("pairs", [])}
-    results.append(("R02 역할 틀: 분리 쌍에 implementer ≠ adversary", frozenset(("implementer", "adversary")) in pairs,
+    sep = roles.get("separation", {})
+    pairs = {frozenset(p) for p in sep.get("pairs", []) + sep.get("advisory_pairs", [])}  # WO-H212: 권장 쌍 포함
+    results.append(("R02 역할 틀: 분리 쌍(막는 쌍 또는 권장 쌍)에 implementer ≠ adversary", frozenset(("implementer", "adversary")) in pairs,
                     str(sorted(sorted(p) for p in pairs))))
 
     repo = g0c.make_repo()
@@ -234,12 +235,23 @@ def kf_cases(results: list[tuple[str, bool, str]]) -> None:
                         row.get("구현 실행 수") == "1" and row.get("max_rounds 산정 회차") == "1"
                         and row.get("판정 전 피드백 실행 수") == "2", str({k: row.get(k) for k in ("구현 실행 수", "max_rounds 산정 회차", "판정 전 피드백 실행 수")})))
 
-        gates_doc = tomllib.loads((DEFAULT_CONFIG / "gates.toml").read_text(encoding="utf-8"))
-        fbg = gates_doc.get("harness", {}).get("feedback_gates")
-        kinds_by_id = {g["id"]: g.get("kind", "") for g in gates_doc.get("gate", [])}
-        results.append(("F08 설정 틀: feedback_gates 에 G2 가 있고, 모든 ID 가 게이트에 있으며, 커버리지 종류가 없다",
-                        isinstance(fbg, list) and "G2" in fbg and all(g in kinds_by_id for g in fbg)
-                        and all(kinds_by_id.get(g) != "coverage" for g in fbg), f"feedback_gates={fbg}"))
+        f08_targets = [DEFAULT_CONFIG / "gates.toml"]
+        if (ROOT / "dev").is_dir() and (ROOT / "config" / "gates.toml").is_file():
+            f08_targets.append(ROOT / "config" / "gates.toml")
+        f08_bad: list[str] = []
+        for gpath in f08_targets:
+            gates_doc = tomllib.loads(gpath.read_text(encoding="utf-8"))
+            fbg = gates_doc.get("harness", {}).get("feedback_gates")
+            kinds_by_id = {g["id"]: g.get("kind", "") for g in gates_doc.get("gate", [])}
+            ok_one = (
+                fbg == ["G1", "G2", "G7"]
+                and all(g in kinds_by_id for g in fbg)
+                and all(kinds_by_id.get(g) != "coverage" for g in fbg)
+            )
+            if not ok_one:
+                f08_bad.append(f"{gpath.relative_to(ROOT).as_posix()}: feedback_gates={fbg}")
+        results.append(("F08 설정 틀 및 저장소 config: feedback_gates == ['G1', 'G2', 'G7'] 이고, 모든 ID 가 게이트에 있으며, 커버리지 종류가 없다",
+                        not f08_bad, "; ".join(f08_bad)))
 
         p = make_project(base, "judge-still")
         (p / "config" / "gates.toml").write_text(FEEDBACK_ONLY_G2, encoding="utf-8")

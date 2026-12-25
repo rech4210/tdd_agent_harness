@@ -3,7 +3,7 @@
 templates/roles/<이름>/ 의 프리셋을 읽거나 대화형 마법사(--ask)를 통해:
 1. config/agents.toml 에 없는 에이전트를 등록한다.
 2. --slice <ID> 가 있으면 config/assignments.toml 에 슬라이스 배정을 추가한다.
-3. 프리셋의 안내 문서(*.md)를 프로젝트 루트의 같은 파일에 <!-- harness:roles:begin --> 구간으로 반영한다.
+공통 안내 문서(AGENTS.md · CLAUDE.md)는 new_project.py · upgrade.py 가 설치하므로 프리셋 적용으로 바꾸지 않는다.
 
 사용:
   python harness/roles.py --list
@@ -27,6 +27,7 @@ from paths import AGENTS, ASSIGNMENTS, CONFIG, ROLES, ROOT
 TEMPLATES_ROLES = ROOT / "templates" / "roles"
 BEGIN = "<!-- harness:roles:begin -->"
 END = "<!-- harness:roles:end -->"
+RECOMMENDED_SLICE_ID_RE = r"([A-Za-z][A-Za-z0-9]*-[A-Za-z]*\d+[a-z]?|(?:S\d+|\d{2,})-[a-z0-9-]+)"
 
 
 def list_presets() -> int:
@@ -54,11 +55,16 @@ def list_presets() -> int:
 
 def get_role_order(roles_data: dict) -> list[str]:
     order = list(roles_data.get("roles", {}).keys())
-    for pair in roles_data.get("separation", {}).get("pairs", []):
-        if isinstance(pair, (list, tuple)):
-            for r in pair:
-                if r not in order:
-                    order.append(r)
+    sep = roles_data.get("separation", {})
+    for key in ("pairs", "advisory_pairs"):
+        raw = sep.get(key, []) if isinstance(sep, dict) else []
+        if not isinstance(raw, list):
+            continue
+        for pair in raw:
+            if isinstance(pair, (list, tuple)):
+                for r in pair:
+                    if r not in order:
+                        order.append(r)
     return order
 
 
@@ -71,8 +77,15 @@ def validate_roles_setup(
     slice_id: str | None,
 ) -> list[str]:
     errors: list[str] = []
-    pairs = roles_data.get("separation", {}).get("pairs", [])
-    valid_roles = set(roles_data.get("roles", {}).keys()) | {r for p in pairs for r in p}
+    sep = roles_data.get("separation", {})
+    pairs = sep.get("pairs", []) if isinstance(sep, dict) else []
+    advisory_pairs = sep.get("advisory_pairs", []) if isinstance(sep, dict) else []
+    adv_roles = (
+        {r for p in advisory_pairs if isinstance(p, (list, tuple)) for r in p if isinstance(r, str)}
+        if isinstance(advisory_pairs, list)
+        else set()
+    )
+    valid_roles = set(roles_data.get("roles", {}).keys()) | {r for p in pairs for r in p} | adv_roles
 
     # 에이전트 이름 및 계열 검사
     for aname, ainfo in virtual_agents.items():
@@ -205,6 +218,12 @@ def execute_planned_writes(
                 planned_writes.append((target_path, new_b))
                 changed_docs.append(mf.name)
 
+    if slice_id is not None and not re.fullmatch(RECOMMENDED_SLICE_ID_RE, slice_id):
+        print(
+            f"경고: 슬라이스 ID '{slice_id}' 는 new_slice.py · mark.py 권장 형식(예: WO-01, 001-state, S01-app)과 다릅니다.",
+            file=sys.stderr,
+        )
+
     if dry_run:
         target_label = f"역할 프리셋 '{preset_name}'" if preset_name else "역할 마법사"
         print(f"[dry-run] {target_label} 적용 시 변경될 내용:")
@@ -214,6 +233,8 @@ def execute_planned_writes(
             print(f"  - assignments.toml 추가 슬라이스: {slice_id}")
         for doc_name in changed_docs:
             print(f"  - 문서 반영: {doc_name}")
+        if not new_agents_to_add and slice_id is None and not changed_docs:
+            print("  - 변경할 설정 없음 (안내 문서는 공통판 유지)")
         return 0
 
     # 모든 쓰기 대상 최종 확인
@@ -227,12 +248,12 @@ def execute_planned_writes(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content_b)
 
-    if preset_name and write_docs:
+    if preset_name:
         print(f"역할 프리셋 '{preset_name}' 적용 완료.")
-    elif preset_name:
-        print(f"역할 프리셋 '{preset_name}' (사용자 배정) 적용 완료.")
     else:
         print("역할 마법사 적용 완료.")
+    if preset_name and slice_id is None:
+        print(f"다음 단계: 첫 슬라이스를 정하면 배정을 추가한다 → python harness/roles.py --preset {preset_name} --slice <ID>")
     return 0
 
 
@@ -276,8 +297,8 @@ def apply_preset(preset_name: str, slice_id: str | None, dry_run: bool) -> int:
             return 1
 
         pairs = roles_data.get("separation", {}).get("pairs")
-        if not isinstance(pairs, list) or len(pairs) == 0:
-            print(f"오류: {ROLES.name} 에 [separation] pairs 가 없거나 비어 있습니다", file=sys.stderr)
+        if not isinstance(pairs, list):
+            print(f"오류: {ROLES.name} 에 [separation] pairs 가 없거나 목록이 아닙니다", file=sys.stderr)
             return 1
         for pair in pairs:
             if not isinstance(pair, (list, tuple)) or len(pair) != 2:
@@ -331,7 +352,7 @@ def apply_preset(preset_name: str, slice_id: str | None, dry_run: bool) -> int:
             existing_agents=existing_agents,
             assigned_roles=preset_assign,
             slice_id=slice_id,
-            write_docs=True,
+            write_docs=False,
             dry_run=dry_run,
         )
 
@@ -361,8 +382,8 @@ def ask_wizard(dry_run: bool = False) -> int:
             return 1
 
         pairs = roles_data.get("separation", {}).get("pairs")
-        if not isinstance(pairs, list) or len(pairs) == 0:
-            print(f"오류: {ROLES.name} 에 [separation] pairs 가 없거나 비어 있습니다", file=sys.stderr)
+        if not isinstance(pairs, list):
+            print(f"오류: {ROLES.name} 에 [separation] pairs 가 없거나 목록이 아닙니다", file=sys.stderr)
             return 1
         for pair in pairs:
             if not isinstance(pair, (list, tuple)) or len(pair) != 2:
@@ -550,13 +571,8 @@ def ask_wizard(dry_run: bool = False) -> int:
             print("적용 안 함")
             return 0
 
-        # M3: 안내 문서 처리
+        # 공통 안내문은 new_project.py · upgrade.py 가 관리하므로 프리셋/마법사는 안내 문서를 바꾸지 않는다.
         write_docs = False
-        if preset_name is not None:
-            if assigned_roles == preset_assign:
-                write_docs = True
-            else:
-                print("배정이 프리셋과 달라 안내 문서는 쓰지 않음")
 
         return execute_planned_writes(
             preset_name=preset_name,
@@ -575,7 +591,18 @@ def ask_wizard(dry_run: bool = False) -> int:
         return 1
 
 
+def _configure_stdio_replace() -> None:
+    """CP949 등 비-UTF-8 콘솔에서 출력 문자 오류로 중단되지 않게 한다."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, ValueError, OSError):
+                pass
+
+
 def main() -> int:
+    _configure_stdio_replace()
     try:
         ap = argparse.ArgumentParser(description="역할 프리셋 적용 및 대화형 마법사")
         ap.add_argument("--list", action="store_true", help="프리셋 목록 보기")
@@ -588,11 +615,16 @@ def main() -> int:
         ap.add_argument("--approval-ref", help="승인 참조 (<commit>:<path>#<id>)")
         ap.add_argument("--recover", action="store_true", help="실패/중단된 상태 복구 활성화")
         ap.add_argument("--check", action="store_true", help="현재 역할 상태 정합성 검사")
+        ap.add_argument("--refresh-docs", action="store_true", help="템플릿만 바뀐 경우 관리 구간 갱신 (승인 불필요, HD-124)")
         args = ap.parse_args()
 
         if args.check:
             import role_state
             return role_state.check(ROOT)
+
+        if args.refresh_docs:
+            import role_state
+            return role_state.refresh_template_docs(ROOT, dry_run=args.dry_run)
 
         if args.activate:
             if not args.preset:

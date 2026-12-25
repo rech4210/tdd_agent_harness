@@ -8,6 +8,9 @@ config/ 가 없으면 예전 배치(harness/ 안의 *.toml)를 읽는다. 기존
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,3 +24,52 @@ AGENTS = CONFIG / "agents.toml"
 ASSIGNMENTS = CONFIG / "assignments.toml"
 LOCK = CONFIG / "test_lock.json"
 ARCHITECTURE = CONFIG / "architecture.toml"
+
+
+def cache_root(root: Path | None = None) -> Path:
+    """작업 트리 밖의 하네스 캐시 루트를 반환한다 (WO-H214 R2-2).
+
+    git 저장소(연결된 작업 트리 포함)면 `<git-common-dir>/harness-cache`,
+    git 저장소가 아니거나 조회할 수 없으면 `<root>/.harness-cache`.
+    """
+    base = (root if root is not None else ROOT).resolve()
+    if base.is_dir():
+        try:
+            p = subprocess.run(
+                ["git", "rev-parse", "--git-common-dir"],
+                cwd=base,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if p.returncode == 0:
+                raw = p.stdout.strip()
+                if raw:
+                    cp = Path(raw)
+                    common = cp.resolve() if cp.is_absolute() else (base / cp).resolve()
+                    return common / "harness-cache"
+        except OSError:
+            pass
+    return base / ".harness-cache"
+
+
+def is_case_insensitive_fs(base: Path | None = None) -> bool:
+    """파일 시스템이 대소문자를 구분하지 않는지 실제 파일로 확인한다 (Windows · macOS 기본 APFS)."""
+    target = base if base is not None else ROOT
+    try:
+        for lower_name, upper_name in ((".git", ".GIT"), ("reports", "REPORTS")):
+            p_low = target / lower_name
+            if p_low.exists():
+                p_up = target / upper_name
+                return p_up.exists() and os.path.samefile(p_low, p_up)
+        if target.is_dir():
+            for entry in target.iterdir():
+                swapped = entry.name.swapcase()
+                if swapped == entry.name:
+                    continue
+                cand = target / swapped
+                return cand.exists() and os.path.samefile(entry, cand)
+    except OSError:
+        pass
+    return sys.platform == "win32"

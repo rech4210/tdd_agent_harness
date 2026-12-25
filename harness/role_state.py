@@ -20,6 +20,12 @@ import time
 import tomllib
 from pathlib import Path
 
+try:
+    from harness import rules, textio
+except ImportError:  # harness/ 를 sys.path 에 두고 실행할 때
+    import rules
+    import textio
+
 # 바이트코드 생성 차단
 sys.dont_write_bytecode = True
 
@@ -67,7 +73,7 @@ def role_lock(root: Path, timeout: float = 10.0):
     lock_dir = _get_git_lock_dir(root)
     lock_file = lock_dir / "role-state.lock"
 
-    f = open(lock_file, "a+", encoding="utf-8")
+    f = open(lock_file, "a+b")
     start_time = time.time()
     acquired = False
     try:
@@ -75,6 +81,7 @@ def role_lock(root: Path, timeout: float = 10.0):
             try:
                 if sys.platform == "win32":
                     import msvcrt
+                    f.seek(0)
                     msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
                 else:
                     import fcntl
@@ -167,25 +174,108 @@ def generate_handoff_role_guide_bytes(preset_name: str, lead: str) -> bytes:
     return "\n".join(lines).encode("utf-8")
 
 
+# config/agents.toml 에서 승인 대상이 아닌 운용 값 (WO-H242). 사용자가 /harness-models 로 바꾸는 값이라
+# 바뀌어도 역할 재승인을 요구하지 않는다(H10 의 명시적 예외). family · 에이전트 추가 · 삭제 · 그 밖의 키는 승인 대상이다.
+AGENTS_OPERATIONAL_KEYS = ("model", "effort", "fallback")
+AGENTS_OPERATIONAL_TABLES = ("sessions",)
+AGENTS_DIGEST_PREFIX = "v2:"
+
+
+def agents_approval_digest(data: bytes) -> str:
+    """config/agents.toml 의 승인 대상 지문 (WO-H242).
+
+    운용 값(에이전트별 model · effort · fallback, [sessions] 표)과 주석 · 줄바꿈 · 순서를 뺀 내용의 해시.
+    TOML 로 읽히지 않거나 [agents] 표가 없으면 원시 바이트 해시를 쓴다(보수적: 어떤 변경이든 승인 대상).
+    """
+    try:
+        doc = tomllib.loads(textio.norm_eol(data).decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return hashlib.sha256(data).hexdigest()
+    if not isinstance(doc.get("agents"), dict):
+        return hashlib.sha256(data).hexdigest()
+    reduced = {k: v for k, v in doc.items() if k not in AGENTS_OPERATIONAL_TABLES}
+    reduced["agents"] = {
+        name: ({k: v for k, v in info.items() if k not in AGENTS_OPERATIONAL_KEYS} if isinstance(info, dict) else info)
+        for name, info in doc["agents"].items()
+    }
+    payload = json.dumps(reduced, sort_keys=True, ensure_ascii=False, default=str)
+    return AGENTS_DIGEST_PREFIX + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _legacy_agents_digest(root: Path, raw_hash: str) -> str | None:
+    """예전 판(원시 바이트 해시)으로 저장된 agents 값을 그 바이트의 승인 지문으로 바꾼다.
+
+    작업 트리 파일 또는 git 이력(최근 200 판)에서 원시 해시가 같은 판을 찾는다. 못 찾으면 None(불일치로 본다).
+    """
+    agents_path = root / "config" / "agents.toml"
+    candidates: list[bytes] = []
+    if agents_path.is_file():
+        candidates.append(agents_path.read_bytes())
+    try:
+        p_log = subprocess.run(
+            ["git", "log", "--format=%H", "-n", "200", "--", "config/agents.toml"],
+            cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        commits = p_log.stdout.split() if p_log.returncode == 0 else []
+    except OSError:
+        commits = []
+    for c in commits:
+        p_show = subprocess.run(["git", "show", f"{c}:config/agents.toml"], cwd=root, capture_output=True)
+        if p_show.returncode == 0:
+            candidates.append(p_show.stdout)
+    for blob in candidates:
+        lf = textio.norm_eol(blob)
+        for variant in (blob, lf, lf.replace(b"\n", b"\r\n")):
+            if hashlib.sha256(variant).hexdigest() == raw_hash:
+                return agents_approval_digest(variant)
+    return None
+
+
+def config_value_matches(root: Path, key: str, stored: object, current: object) -> bool:
+    """config_version 한 키의 저장 값과 현재 값이 같은 승인인지 (agents 의 예전 원시 해시 호환, WO-H242)."""
+    if stored == current:
+        return True
+    if (
+        key == "agents"
+        and isinstance(stored, str)
+        and isinstance(current, str)
+        and not stored.startswith(AGENTS_DIGEST_PREFIX)
+        and current.startswith(AGENTS_DIGEST_PREFIX)
+    ):
+        return _legacy_agents_digest(root, stored) == current
+    return False
+
+
+def config_versions_match(root: Path, current: dict, stored: object) -> bool:
+    if current == stored:
+        return True
+    if not isinstance(stored, dict) or set(stored) != set(current):
+        return False
+    return all(config_value_matches(root, k, stored[k], current[k]) for k in current)
+
+
 def compute_config_version(
     root: Path,
     preset_name: str,
     agents_override_bytes: bytes | None = None,
 ) -> dict[str, str]:
-    """roles/agents/preset/선택 템플릿/하네스 버전의 해시 묶음 생성.
+    """roles/agents/preset/선택 템플릿의 해시 묶음 생성.
     반영 예정인 agents bytes가 제공되면 해당 바이트 해시를 적용한다.
+    agents 는 승인 대상 지문(agents_approval_digest)이다 — model · effort · fallback · [sessions] 변경은 재승인 대상이 아니다.
     """
     hashes: dict[str, str] = {}
 
     roles_path = root / "config" / "roles.toml"
     if roles_path.is_file():
-        hashes["roles"] = hashlib.sha256(roles_path.read_bytes()).hexdigest()
+        hashes["roles"] = hashlib.sha256(
+            rules.strip_managed_region(roles_path.read_bytes())
+        ).hexdigest()
 
     agents_path = root / "config" / "agents.toml"
     if agents_override_bytes is not None:
-        hashes["agents"] = hashlib.sha256(agents_override_bytes).hexdigest()
+        hashes["agents"] = agents_approval_digest(agents_override_bytes)
     elif agents_path.is_file():
-        hashes["agents"] = hashlib.sha256(agents_path.read_bytes()).hexdigest()
+        hashes["agents"] = agents_approval_digest(agents_path.read_bytes())
 
     preset_dir = root / "templates" / "roles" / preset_name
     preset_file = preset_dir / "preset.toml"
@@ -196,10 +286,6 @@ def compute_config_version(
         for mf in sorted(preset_dir.glob("*.md")):
             if mf.is_file():
                 hashes[f"template:{mf.name}"] = hashlib.sha256(mf.read_bytes()).hexdigest()
-
-    upstream_file = root / "harness" / "UPSTREAM"
-    if upstream_file.is_file():
-        hashes["upstream"] = hashlib.sha256(upstream_file.read_bytes()).hexdigest()
 
     return hashes
 
@@ -316,13 +402,18 @@ def check_handoff_state_line(handoff_path: Path, target_lead: str) -> None:
                     )
 
 
-def validate_preset_separation(root: Path, preset_name: str, preset_data: dict) -> None:
-    """프리셋의 기본 배정이 roles.toml의 분리 제약을 지키는지 검증한다."""
+def validate_preset_separation(root: Path, preset_name: str, preset_data: dict) -> list[dict]:
+    """프리셋의 기본 배정이 roles.toml의 분리 제약을 지키는지 검증한다.
+    advisory_pairs 충돌은 막지 않고 기록용 목록으로 반환한다 (WO-H213)."""
     roles_file = root / "config" / "roles.toml"
     if not roles_file.is_file():
         raise ValueError(f"roles.toml 파일이 없습니다: {roles_file}")
     roles_data = tomllib.loads(roles_file.read_text(encoding="utf-8"))
-    pairs = roles_data.get("separation", {}).get("pairs", [])
+    sep = roles_data.get("separation", {})
+    if not isinstance(sep, dict):
+        sep = {}
+    pairs = sep.get("pairs", [])
+    advisory_pairs = sep.get("advisory_pairs", [])
 
     agents_file = root / "config" / "agents.toml"
     existing_agents = {}
@@ -348,6 +439,72 @@ def validate_preset_separation(root: Path, preset_name: str, preset_data: dict) 
                 raise ValueError(
                     f"분리 제약 위반: {r1}({a1}) 와 {r2}({a2}) 가 같은 계열 '{f1}' 입니다"
                 )
+
+    all_assigned = {**preset_data.get("docs", {}), **assigned_roles}
+    advisory_hits: list[dict] = []
+    if isinstance(advisory_pairs, list):
+        for item in advisory_pairs:
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                continue
+            r1, r2 = item[0], item[1]
+            if r1 in all_assigned and r2 in all_assigned:
+                a1, a2 = all_assigned[r1], all_assigned[r2]
+                f1, f2 = combined_families.get(a1), combined_families.get(a2)
+                if f1 and f2 and f1 == f2:
+                    advisory_hits.append(
+                        {"slice": f"preset:{preset_name}", "pair": [r1, r2], "agents": [a1, a2], "family": f1}
+                    )
+    return advisory_hits
+
+
+def _emit_advisory_warnings(root: Path, preset_name: str, hits: list[dict], *, record: bool = True) -> None:
+    """advisory 쌍 경고를 stderr 에 찍고, record=True 이면 원장에 중복 없이 기록한다 (WO-H213)."""
+    if not hits:
+        return
+    for hit in hits:
+        r1, r2 = hit["pair"]
+        a1, a2 = hit["agents"]
+        fam = hit["family"]
+        print(f"WARN separation-advisory {preset_name} {r1}({a1}) {r2}({a2}) {fam}", file=sys.stderr)
+    if not record:
+        return
+    try:
+        from harness import events as ev_mod
+    except ImportError:
+        import events as ev_mod
+    try:
+        existing = ev_mod.read_events_at(root, skip_corrupt=True)
+    except (OSError, ValueError, UnicodeDecodeError) as e:
+        msg = str(e).splitlines()[0] if str(e) else e.__class__.__name__
+        print(f"경고: 원장 읽기 실패: {msg}", file=sys.stderr)
+        existing = []
+    seen: set[tuple] = set()
+    for e in existing:
+        if (
+            isinstance(e, dict)
+            and e.get("kind") == "separation_warning"
+            and isinstance(e.get("pair"), list)
+            and isinstance(e.get("agents"), list)
+        ):
+            seen.add((e.get("slice"), tuple(e["pair"]), tuple(e["agents"]), e.get("family")))
+    for hit in hits:
+        key = (hit["slice"], tuple(hit["pair"]), tuple(hit["agents"]), hit["family"])
+        if key in seen:
+            continue
+        try:
+            ev_mod.log_event_at(
+                root,
+                "separation_warning",
+                slice=hit["slice"],
+                pair=hit["pair"],
+                agents=hit["agents"],
+                family=hit["family"],
+            )
+            seen.add(key)
+        except (OSError, ValueError, UnicodeDecodeError) as e:
+            msg = str(e).splitlines()[0] if str(e) else e.__class__.__name__
+            print(f"경고: 원장 기록 실패: {msg}", file=sys.stderr)
+            break
 
 
 def check_no_active_executions(root: Path) -> None:
@@ -421,7 +578,7 @@ def generate_documents(
             inner_content_bytes=template_bytes,
         )
         target_bytes_map[target_file] = new_bytes
-        doc_section_hashes[mf.name] = hashlib.sha256(template_bytes).hexdigest()
+        doc_section_hashes[mf.name] = textio.hash_lf(template_bytes)
 
     handoff_file = root / handoff_rel
     if handoff_file.is_symlink():
@@ -445,8 +602,8 @@ def generate_documents(
 
 
 def _norm_eol(b: bytes) -> bytes:
-    """줄 끝 CRLF 쌍(\\r\\n)을 LF(\\n)로 정규화한다."""
-    return b.replace(b"\r\n", b"\n")
+    """줄 끝 CRLF 쌍을 LF 로 정규화한다 (textio.norm_eol)."""
+    return textio.norm_eol(b)
 
 
 def internal_check(root: Path, state: dict) -> list[str]:
@@ -521,7 +678,7 @@ def internal_check(root: Path, state: dict) -> list[str]:
             errs.append(f"approval_ref 검증 실패: {e}")
 
     curr_cv = compute_config_version(root, preset_name)
-    if curr_cv != state.get("config_version"):
+    if not config_versions_match(root, curr_cv, state.get("config_version")):
         errs.append("설정 파일 또는 템플릿 변경 감지 (config_version 불일치)")
 
     doc_hashes = state.get("documents", {})
@@ -879,7 +1036,7 @@ def activate(
             return 1
 
         try:
-            validate_preset_separation(root, preset_name, preset_data)
+            advisory_hits = validate_preset_separation(root, preset_name, preset_data)
         except Exception as e:
             print(f"오류: {e}", file=sys.stderr)
             return 1
@@ -937,6 +1094,7 @@ def activate(
             "approval_ref": approval_ref,
             "approval_blob_hash": app_info["blob_hash"],
             "documents": doc_hashes,
+            "documents_eol": "lf",  # documents 해시 = textio.hash_lf (WO-H191)
         }
 
         if handover:
@@ -1045,6 +1203,7 @@ def activate(
                         all_match = False
                         break
                 if all_match:
+                    _emit_advisory_warnings(root, preset_name, advisory_hits, record=True)
                     print(
                         f"역할 상태 '{preset_name}' (세대 {prev_generation}) 가 이미 적용되어 있습니다 (무변경 성공)."
                     )
@@ -1052,6 +1211,7 @@ def activate(
 
         # dry-run
         if dry_run:
+            _emit_advisory_warnings(root, preset_name, advisory_hits, record=False)
             print(f"[dry-run] 역할 전환 적용 예정 (preset: {preset_name}, lead: {lead}):")
             print(f"  - 승인 참조: {approval_ref}")
             print(f"  - 세대: {new_generation}")
@@ -1120,7 +1280,7 @@ def activate(
         }
 
         try:
-            journal_file.write_text(json.dumps(journal_data, indent=2, ensure_ascii=False), encoding="utf-8")
+            textio.write_text_lf(journal_file, json.dumps(journal_data, indent=2, ensure_ascii=False))
         except Exception as je:
             print(f"오류: 트랜잭션 저널 작성 실패: {je}", file=sys.stderr)
             return 1
@@ -1211,7 +1371,7 @@ def activate(
                             st_item = jdata.setdefault("files", {}).setdefault(STATE_FILE_REL.as_posix(), {})
                             st_item["failed_hash"] = failed_hash
                             st_item["failed_bytes_hex"] = failed_bytes.hex()
-                            journal_file.write_text(json.dumps(jdata, indent=2, ensure_ascii=False), encoding="utf-8")
+                            textio.write_text_lf(journal_file, json.dumps(jdata, indent=2, ensure_ascii=False))
                         except Exception:
                             pass
 
@@ -1232,6 +1392,7 @@ def activate(
                 except Exception:
                     pass
 
+        _emit_advisory_warnings(root, preset_name, advisory_hits, record=True)
         print(f"역할 상태 '{preset_name}' (세대 {new_generation}, lead: {lead}) 활성화 완료.")
         return 0
 
@@ -1250,8 +1411,255 @@ def get_active_state(root: Path) -> dict | None:
     return None
 
 
+def classify_config_change(
+    root: Path, state: dict, current: dict[str, str] | None = None
+) -> tuple[list[str], list[str]]:
+    """저장된 config_version 과 현재 해시를 비교해 (승인 필요 키, 템플릿 키) 로 나눈다 (HD-124).
+
+    승인 필요 키: template: 이 아닌 모든 키(roles · agents · preset 등, 추가 · 삭제 포함).
+    roles · preset 해시가 현재 쪽에 없으면(파일 삭제) 승인 필요로 본다.
+    """
+    preset_name = state.get("preset", "")
+    stored = state.get("config_version")
+    if not isinstance(stored, dict):
+        stored = {}
+    if current is None:
+        current = compute_config_version(root, preset_name)
+    approval_keys: list[str] = []
+    template_keys: list[str] = []
+    for key in sorted(set(stored) | set(current)):
+        if key in stored and key in current and config_value_matches(root, key, stored[key], current[key]):
+            continue
+        (template_keys if key.startswith("template:") else approval_keys).append(key)
+    for required in ("roles", "preset"):
+        if required not in current and required not in approval_keys:
+            approval_keys.append(required)
+    return approval_keys, template_keys
+
+
+REFRESH_DOCS = ("AGENTS.md", "CLAUDE.md")  # 승인 없이 갱신할 수 있는 루트 문서 (관리 구간만)
+
+
+def _safe_target(root: Path, rel: str) -> Path:
+    """루트 안의 일반 경로인지 확인한다 (경로 요소 링크 · 루트 탈출 거부)."""
+    p = root / rel
+    real_root = root.resolve()
+    cur = root
+    for part in Path(rel).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"심볼릭 링크 경로는 갱신하지 않습니다: {rel}")
+    resolved = p.resolve()
+    if real_root != resolved and real_root not in resolved.parents:
+        raise ValueError(f"루트 밖 경로는 갱신하지 않습니다: {rel}")
+    if os.path.normcase(str(resolved)) != os.path.normcase(str(real_root.joinpath(*Path(rel).parts))):
+        raise ValueError(f"링크 · 정션을 거치는 경로는 갱신하지 않습니다: {rel}")
+    if p.exists() and not p.is_file():
+        raise ValueError(f"일반 파일이 아닙니다: {rel}")
+    return p
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".refresh-")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def refresh_template_docs(root: Path, dry_run: bool = False) -> int:
+    """템플릿 문서만 바뀐 경우 관리 구간만 다시 쓰고 상태의 템플릿 해시를 갱신한다 (승인 불필요, HD-124).
+
+    roles · agents · preset 등 승인 대상이 바뀌었으면 거부하고 무엇이 바뀌었는지 밝힌다.
+    대상은 루트 AGENTS.md · CLAUDE.md 의 harness:roles 구간뿐이다. 템플릿 집합이 바뀌었거나,
+    진행 중 실행 · 남은 전환 journal 이 있거나, 관리 마커가 정상이 아니면 거부한다.
+    """
+    import difflib
+
+    try:
+        state_path = _safe_target(root, STATE_FILE_REL.as_posix())
+        if not state_path.is_file():
+            print(f"오류: 역할 상태 파일이 없습니다: {state_path}", file=sys.stderr)
+            return 1
+        lock_cm = role_lock(root) if not dry_run else contextlib.nullcontext()
+        with lock_cm:
+            journal = _get_git_lock_dir(root) / "role-transition-journal.json"
+            if journal.is_file():
+                raise ValueError("남은 역할 전환 journal 이 있습니다. 먼저 roles.py --activate --recover 로 복구하십시오")
+            check_no_active_executions(root)
+            state_b = state_path.read_bytes()
+            state = json.loads(state_b.decode("utf-8"))
+            if state.get("phase") != "ready":
+                raise ValueError(f"역할 상태 phase 가 ready 가 아닙니다: {state.get('phase')}")
+            preset_name = state.get("preset", "")
+            snapshot_cv = compute_config_version(root, preset_name)
+            approval_keys, template_keys = classify_config_change(root, state, snapshot_cv)
+            if approval_keys:
+                print(f"승인 필요한 변경: {', '.join(approval_keys)}")
+                print("역할 · 모델 · 배정의 근거가 바뀌었으므로 승인 절차로 다시 활성화해야 합니다:")
+                print(f"  python harness/roles.py --preset {preset_name} --activate --approval-ref <참조>")
+                return 1
+
+            preset_dir = root / "templates" / "roles" / preset_name
+            tmpl_names = sorted(mf.name for mf in preset_dir.glob("*.md"))
+            stored_tmpl = sorted(k.split(":", 1)[1] for k in (state.get("config_version") or {}) if k.startswith("template:"))
+            if tmpl_names != stored_tmpl:
+                raise ValueError(f"템플릿 문서 집합이 바뀌었습니다 ({stored_tmpl} -> {tmpl_names}). 승인 절차로 다시 활성화하십시오")
+            extra = [n for n in tmpl_names if n not in REFRESH_DOCS]
+            if extra:
+                raise ValueError(f"자동 갱신 대상이 아닌 템플릿: {extra}")
+
+            plan: list[tuple[Path, Path, bytes, bytes]] = []
+            tmpl_bytes: dict[str, bytes] = {}
+            stored_docs = state.get("documents") or {}
+            for name in tmpl_names:
+                mf = preset_dir / name
+                if mf.is_symlink():
+                    raise ValueError(f"템플릿이 심볼릭 링크입니다: {mf}")
+                target = _safe_target(root, name)
+                if not target.is_file():
+                    raise ValueError(f"관리 문서가 없습니다: {name}")
+                curr = target.read_bytes()
+                inner = extract_managed_section(curr, ROLES_BEGIN, ROLES_END)  # 마커 이상이면 ValueError
+                raw = mf.read_bytes()
+                tmpl = raw.strip()
+                tmpl_bytes[name] = tmpl
+                if hashlib.sha256(raw).hexdigest() != snapshot_cv.get(f"template:{name}"):
+                    raise ValueError(f"템플릿을 읽는 사이 바뀌었습니다: {name}")
+                if _norm_eol(inner) == _norm_eol(tmpl):
+                    continue
+                # 관리 구간이 직전 활성화 때 쓴 템플릿과 같아야 한다 (프로젝트가 고친 구간은 덮지 않음)
+                prev_hash = stored_docs.get(name)
+                if state.get("documents_eol") == "lf":
+                    variants = {textio.hash_lf(inner)}
+                else:  # 옛 상태(원시 해시): 줄 끝 변형까지 허용
+                    lf = _norm_eol(inner)
+                    variants = {hashlib.sha256(v).hexdigest() for v in (inner, lf, lf.replace(b"\n", b"\r\n"))}
+                if prev_hash not in variants:
+                    raise ValueError(f"{name} 의 관리 구간을 프로젝트가 고쳤습니다 — 보존하고 중단합니다 (확인 후 승인 절차로 다시 활성화)")
+                new = replace_or_append_managed_section(curr, ROLES_BEGIN, ROLES_END, tmpl)
+                plan.append((mf, target, curr, new))
+
+            if not plan and not template_keys:
+                print("갱신할 것 없음 (템플릿과 관리 구간이 일치).")
+                return 0
+
+            if plan:
+                print("템플릿 -> 파일 · 구간 대응 (관리 구간 harness:roles 만 갱신):")
+            elif dry_run:
+                print("문서 바이트 변화 없음 (템플릿 해시만 갱신)")
+            for mf, target, curr, new in plan:
+                print(f"  {mf.relative_to(root).as_posix()} -> {target.name} [harness:roles]")
+                diff = list(difflib.unified_diff(
+                    _norm_eol(extract_managed_section(curr, ROLES_BEGIN, ROLES_END)).decode("utf-8", "replace").splitlines(),
+                    _norm_eol(extract_managed_section(new, ROLES_BEGIN, ROLES_END)).decode("utf-8", "replace").splitlines(),
+                    lineterm="", n=0,
+                ))
+                for line in diff[2:]:  # 앞 두 줄은 파일 헤더
+                    if line.startswith("@@"):
+                        continue
+                    print(f"    {line}")
+            record_path = _safe_target(root, "reports/role-refresh.jsonl")
+            if dry_run:
+                print("[dry-run] 파일을 바꾸지 않았습니다.")
+                return 0
+
+            new_state = dict(state)
+            new_state["config_version"] = snapshot_cv
+            docs = dict(state.get("documents") or {})
+            for name in tmpl_names:
+                docs[name] = textio.hash_lf(tmpl_bytes[name])
+            new_state["documents"] = docs
+            new_state["documents_eol"] = "lf"
+            new_state_b = json.dumps(new_state, indent=2, ensure_ascii=False).encode("utf-8")
+
+            entry = {
+                "schema": 1,
+                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "preset": preset_name,
+                "generation": state.get("generation"),
+                "approval_ref": state.get("approval_ref"),
+                "changed_templates": template_keys,
+                "files": {
+                    target.name: {
+                        "template": mf.relative_to(root).as_posix(),
+                        "section": "harness:roles",
+                        "before": hashlib.sha256(curr).hexdigest(),
+                        "after": hashlib.sha256(new).hexdigest(),
+                    }
+                    for mf, target, curr, new in plan
+                },
+            }
+            record_prev = record_path.read_bytes() if record_path.is_file() else None
+            record_new = (record_prev or b"")
+            if record_new and not record_new.endswith(b"\n"):
+                record_new += b"\n"
+            record_new += json.dumps(entry, ensure_ascii=False).encode("utf-8") + b"\n"
+
+            writes: list[tuple[Path, bytes, bytes | None]] = [(t, n, c) for _m, t, c, n in plan]
+            writes.append((state_path, new_state_b, state_b))
+            writes.append((record_path, record_new, record_prev))
+            real = [p.resolve() for p, _d, _o in writes]
+            if len(set(real)) != len(real):
+                raise ValueError("갱신 대상 경로가 서로 같은 파일을 가리킵니다")
+
+            # 적용 직전 재대조: 스냅샷 이후 설정 · 원본이 바뀌었으면 중단
+            if compute_config_version(root, preset_name) != snapshot_cv:
+                raise ValueError("계획 이후 설정 파일이 바뀌었습니다. 다시 실행하십시오")
+            for path, _data, prev in writes:
+                now = path.read_bytes() if path.is_file() else None
+                if now != prev:
+                    raise ValueError(f"계획 이후 파일이 바뀌었습니다: {path.name}")
+
+            done: list[tuple[Path, bytes, bytes | None]] = []
+            try:
+                for path, data, prev in writes:
+                    now = path.read_bytes() if path.is_file() else None
+                    if now != prev:
+                        raise ValueError(f"교체 직전 파일이 바뀌었습니다: {path.name} (보존하고 중단)")
+                    _write_atomic(path, data)
+                    done.append((path, data, prev))
+                disk_state = json.loads(state_path.read_text(encoding="utf-8"))
+                errs = internal_check(root, disk_state)
+                if errs:
+                    raise ValueError("; ".join(errs))
+            except BaseException:
+                restore_errs = []
+                for path, wrote, prev in reversed(done):
+                    try:
+                        cur = path.read_bytes() if path.is_file() else None
+                        if cur != wrote:  # 이번 실행이 쓴 바이트가 아니면 건드리지 않는다
+                            restore_errs.append(f"{path.name}: 외부 변경 보존")
+                            continue
+                        if prev is None:
+                            path.unlink(missing_ok=True)
+                        else:
+                            _write_atomic(path, prev)
+                    except Exception as re_err:  # 남은 파일 복구는 계속한다
+                        restore_errs.append(f"{path.name}: {re_err}")
+                if restore_errs:
+                    print(f"오류: 원복 실패 파일: {restore_errs}", file=sys.stderr)
+                raise
+            if plan:
+                print("역할 문서 갱신 완료 (승인 불필요: 템플릿만 바뀜). 기록: reports/role-refresh.jsonl")
+            else:
+                print("문서 바이트 변화 없음 (템플릿 해시만 갱신). 기록: reports/role-refresh.jsonl")
+            return 0
+    except (ValueError, TimeoutError, OSError) as e:
+        print(f"오류: 갱신 거부: {e}", file=sys.stderr)
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI 진입점."""
+    textio.configure_stdio()
     ap = argparse.ArgumentParser(description="역할 상태 관리자 (WO-H63)")
     sub = ap.add_subparsers(dest="command")
 
@@ -1266,6 +1674,10 @@ def main(argv: list[str] | None = None) -> int:
     p_act.add_argument("--handover", action="store_true", help="진행 중 lead 교체 (WO-H64)")
     p_act.add_argument("--root", type=Path, default=Path.cwd(), help="저장소 루트")
 
+    p_ref = sub.add_parser("refresh-docs", help="템플릿만 바뀐 경우 관리 구간 갱신 (승인 불필요, HD-124)")
+    p_ref.add_argument("--dry-run", action="store_true", help="드라이 런")
+    p_ref.add_argument("--root", type=Path, default=Path.cwd(), help="저장소 루트")
+
     p_rec = sub.add_parser("recover", help="안전 복구 수행")
     p_rec.add_argument("--root", type=Path, default=Path.cwd(), help="저장소 루트")
 
@@ -1279,6 +1691,8 @@ def main(argv: list[str] | None = None) -> int:
         return check(root)
     elif args.command == "activate":
         return activate(root, args.preset, args.approval_ref, dry_run=args.dry_run, recover=args.recover, handover=args.handover)
+    elif args.command == "refresh-docs":
+        return refresh_template_docs(root, dry_run=args.dry_run)
     elif args.command == "recover":
         try:
             _recover_from_journal(root)

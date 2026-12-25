@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT / "harness"))
 from traceability import check_traceability, strip_html_comments  # noqa: E402
 
 PRESET = ROOT / "templates" / "sdd" / "preset" / "templates" / "spec-template.md"
+CARD = ROOT / "templates" / "sdd" / "spec-fitness-card.md"
 MIN_CORE = """# Feature Specification: [FEATURE NAME]
 
 ## Requirements *(mandatory)*
@@ -92,6 +93,7 @@ def main() -> int:
     args = ap.parse_args()
     core = args.core.read_text(encoding="utf-8") if args.core else MIN_CORE
     preset = PRESET.read_text(encoding="utf-8")
+    card = CARD.read_text(encoding="utf-8")
     results: list[tuple[str, bool, str]] = []
 
     results.append(("P0 preset 양식이 wrap 자리표시자로 시작한다", preset.lstrip().startswith("{CORE_TEMPLATE}"), ""))
@@ -110,10 +112,31 @@ def main() -> int:
     results.append(("P3 사람이 승격한 명세 → GT 통과", ok, "; ".join(bad)[:120]))
 
     comments = "".join(re.findall(r"<!--.*?-->", preset, flags=re.DOTALL))
-    leaked = re.findall(r"\b(FR-\d{3}|INV-\d+)\b", strip_html_comments(preset).replace("{CORE_TEMPLATE}", ""))
+    leaked = re.findall(r"\b(FR-\d{3,}|INV-\d+)\b", strip_html_comments(preset).replace("{CORE_TEMPLATE}", ""))
     placeholder_ok = set(leaked) <= {"INV-1"}  # 본문의 자리표시자 줄 하나만 허용
     results.append(("P4 주석 안내문의 ID 는 요구 · 불변식을 만들지 않는다",
-                    placeholder_ok and bool(re.search(r"INV-\d+|FR-\d{3}", comments)), f"본문 ID={sorted(set(leaked))}"))
+                    placeholder_ok and bool(re.search(r"INV-\d+|FR-\d{3,}", comments)), f"본문 ID={sorted(set(leaked))}"))
+
+    # P5 SF1 요구: Existing solutions 및 Environment 절/표 존재
+    has_existing = "Existing solutions" in composed or "기존 것 검토" in composed
+    has_env = "Environment" in composed or "실행 환경" in composed
+    results.append(("P5 SF1 요구: Existing solutions 및 Environment 절/표 존재",
+                    has_existing and has_env, f"existing={has_existing}, env={has_env}"))
+
+    # P6 SF2 요구: spec-template.md 충돌 시 우선순위 채우는 칸 존재 및 고정 순서 문장 부재
+    p6_prio_slot = "충돌 시 우선순위(성능 · 품질 · 비용 · 데이터 보호 등)" in composed
+    p6_no_fixed = "충돌 시 우선순위: 사용자 원문 >" not in strip_html_comments(preset)
+    has_fr_origin = "FR" in composed and "출처" in composed
+    p6_ok = p6_prio_slot and p6_no_fixed and has_fr_origin
+    results.append(("P6 SF2: spec-template.md 충돌 시 우선순위 채우는 칸 존재 및 고정 순서 문장 부재",
+                    p6_ok, f"slot={p6_prio_slot}, no_fixed={p6_no_fixed}, fr_origin={has_fr_origin}"))
+
+    # P7 SF2 요구: spec-fitness-card.md 충돌 시 우선순위 채우는 칸 존재 및 고정 순서 문장 부재
+    p7_prio_slot = "충돌 시 우선순위(성능 · 품질 · 비용 · 데이터 보호 등)" in card
+    p7_no_fixed = "충돌 시 우선순위: 사용자 원문 >" not in card
+    p7_ok = p7_prio_slot and p7_no_fixed
+    results.append(("P7 SF2: spec-fitness-card.md 충돌 시 우선순위 채우는 칸 존재 및 고정 순서 문장 부재",
+                    p7_ok, f"slot={p7_prio_slot}, no_fixed={p7_no_fixed}"))
 
     all_good = True
     for name, good, detail in results:

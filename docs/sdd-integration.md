@@ -12,37 +12,11 @@
 
 ---
 
-## 2. 전체 흐름
+## 2. 전체 흐름 (정본 참조)
 
-```mermaid
-flowchart TD
-    A["1. specify<br/>(spec_author)"] --> B["2. clarify<br/>(spec_author / 사람)"]
-    B --> C["3. H1 · H2 결정 승격<br/>reports/decisions.md (D-##)"]
-    C --> D["4. 테스트 설계<br/>templates/test-design/"]
-    D --> E["5. 테스트 작성<br/>(test_author: guards 인용)"]
-    E --> F["6. GT 자체 점검<br/>run_gates.py --only GT"]
-    F --> G["7. H3 승인<br/>게으른 구현 검증"]
-    G --> H["8. 잠금<br/>tests/** + specs/**"]
-    H --> I["9. 격리 구현<br/>(implementer)"]
-    I --> J["10. 게이트 판정<br/>run_gates.py"]
-    J --> K["11. 종료"]
-```
+명세 → 테스트 → 승인/잠금 → 구현 → 판정 → 종료의 전체 상태 기계와 단계별 산출물 표는 [클라우드 SDD 워크플로 §2](cloud-sdd-workflow.md#2-상태-기계)를 정본으로 삼는다. 단계별 세부 절차는 [슬라이스 생명주기](slice-lifecycle.md)를 참고한다.
 
-`--only` 실행은 자체 점검(`purpose = self_check`)이라 KPI 의 판정 · 원인 회차에 들어가지 않는다. 판정 원인을 잘못 기록했으면 `mark.py amend-cause` 로 정정을 덧붙인다(원래 기록은 그대로).
-
-| 단계 | 주체 | 행동 | 핵심 산출물 및 규칙 |
-|:---|:---|:---|:---|
-| 1. 명세 초안 | `spec_author` | `specify` 명령 실행 | `specs/<기능>/spec.md` 생성, Invariants 및 Boundary tables 작성 |
-| 2. 모호성 해소 | `spec_author` | `clarify` 명령 실행 | 질문/답변 기록, 답변 줄에 `→ [결정 대기]` 표기 |
-| 3. 결정 승격 | 사람 (H1 · H2) | 가정 · 명확화 승격 | `reports/decisions.md` 에 `D-##` 기록, 명세의 미결정 칸 갱신 |
-| 4. 테스트 설계 | `test_author` | 설계 템플릿 참조 | `templates/test-design/` 기법 선정, 체크리스트 C-A 확인 |
-| 5. 테스트 작성 | `test_author` | 테스트 모듈 작성 | 모듈 머리말 `guards` 에 `FR-###`, `INV-#`, `D-##` 인용 |
-| 6. GT 검사 | `test_author` | 추적성 게이트 확인 | GT 통과 확인 (명세 요구 ↔ 테스트 양방향 일치) |
-| 7. H3 승인 | 사람 | 테스트 승인 | `templates/h3-approval.md`, 가장 게으른 구현 차단 확인 |
-| 8. 잠금 | 사람 H3 승인 → lead | 파일 잠금 · 기준 태그 | 사람 H3 승인 직후 · 위임 전에 lead 가 `check_protected_paths.py --write-lock` (테스트와 명세가 바뀌었을 때만). 지시서 확정 · 커밋 · 기준 태그 `<slice>-base`(기존 태그 이동 · 삭제 금지, [슬라이스 생명주기](slice-lifecycle.md) 참고) |
-| 9. 격리 구현 | `implementer` | 제품 코드 작성 | 격리된 환경에서 `src/**` 만 수정 |
-| 10. 게이트 판정 | 하네스 (lead) | 전체/슬라이스 게이트 | `python harness/run_gates.py` 로 기계적 판정 |
-| 11. 종료 | lead (H9 대상 시 사람) | 슬라이스 종료 | 종료 기록 작성 · 커밋 · 종료 태그 `<slice>-closed`는 H9 대상이 없으면 lead, 있으면 사람 H9 뒤. 병합 · push 는 사람 ([슬라이스 생명주기](slice-lifecycle.md) 참고) |
+- `--only` 실행은 자체 점검(`purpose = self_check`)이라 KPI 의 판정 · 원인 회차에 들어가지 않는다. 판정 원인을 잘못 기록했으면 `mark.py amend-cause` 로 정정을 덧붙인다(원래 기록은 그대로).
 
 ---
 
@@ -64,16 +38,16 @@ flowchart TD
 
 ## 4. 역할 및 쓰기 권한 (`config/roles.toml`)
 
-명세 작성자, 테스트 작성자, 구현자를 엄격히 분리하여 자기 편향과 맹점을 차단한다.
+역할별 쓰기 권한으로 명세 · 테스트 · 구현을 나누고, 분리 규칙(`[separation]`)으로 **자기가 만든 것을 자기가 검증하지 않게** 한다. 기본 설정에서는 세션 맥락 분리(`session_pairs`)가 차단 기준이고, 모델 계열 분리(`advisory_pairs`)는 권장·경고로 남긴다.
 
 | 역할 | 허용 경로 (`allow`) | 금지 경로 (`deny`) | 특이 사항 |
 |:---|:---|:---|:---|
-| `spec_author` | `specs/**`, `.specify/feature.json`, `.specify/workflows/runs/**`, `reports/**` | `src/**`, `tests/**`, `harness/**`, `adapters/**`, `templates/**`, `config/**`, `.specify/memory/**` | `lock_exempt = true` (첫 잠금 전 작업, HD-01) |
-| `test_author` | `tests/**`, `reports/**` | `src/**`, `specs/**`, `.specify/**`, `harness/**`, `adapters/**`, `templates/**`, `config/**` | 테스트 작성 전용 |
-| `implementer` | `src/**`, `reports/**` | `tests/**`, `specs/**`, `.specify/**`, `harness/**`, `adapters/**`, `config/**` | 잠긴 테스트와 명세는 읽기 전용 |
+| `spec_author` | `specs/**`, `.specify/feature.json`, `.specify/workflows/runs/**`, `reports/**` | `src/**`, `tests/**`, `harness/**`, `adapters/**`, `templates/**`, `config/**`, `.specify/memory/**`, `.specify/templates/**`, `.specify/presets/**`, `pyproject.toml`, `.github/**` | `lock_exempt = true` (첫 잠금 전 작업) |
+| `test_author` | `tests/**`, `reports/**`, `work_orders/**` | `src/**`, `specs/**`, `.specify/**`, `harness/**`, `adapters/**`, `templates/**`, `config/**`, `pyproject.toml`, `setup.cfg`, `.github/**` | 테스트·지시서 작성 전용 |
+| `implementer` | `src/**`, `reports/**` | `tests/**`, `specs/**`, `.specify/**`, `harness/**`, `adapters/**`, `templates/**`, `config/**`, `pyproject.toml`, `setup.cfg`, `conftest.py`, `**/conftest.py`, `.github/**`, `.coveragerc`, `**/.coveragerc` | 잠긴 테스트와 명세는 읽기 전용 |
 
-> **`lock_exempt = true` 의 의미 (HD-01)**:
-> `spec_author` 는 H3 에서 테스트와 명세가 처음 잠기기 전에 일한다. 그래서 자기 판정의 잠금 검사(G0)에서 빠진다. 잠금 뒤 명세를 고치면 **다음 구현자 판정의 잠금 검사가 실패**한다 (`check_g0_spec_cases.py` S04). 잠금 뒤 명세 변경은 새 D-## → H3 재승인 · 재잠금으로만 한다.
+> **`lock_exempt = true` 의 의미**:
+> `spec_author` 는 H3 에서 테스트와 명세가 처음 잠기기 전에 일한다. 그래서 자기 판정의 잠금 검사(G0)에서 빠진다. 잠금 뒤 명세를 고치면 **다음 구현자 판정의 잠금 검사가 실패**한다. 잠금 뒤 명세 변경은 새 D-## → H3 재승인 · 재잠금으로만 한다.
 
 ---
 
@@ -93,7 +67,11 @@ flowchart TD
 | `[명확화 필요]` | 명세 본문에 `[NEEDS CLARIFICATION]` 마커 잔존 | `spec_author` | `clarify` 세션을 통해 모호성을 해소하고 마커를 확정 답변으로 교체 |
 | `[일괄]` | 결정 기록의 `## 일괄 승인 B-##` 블록이 패키지(`reports/clarify/B-##.md`)와 다름 — 해시 불일치 · 질문 · 근거 · 결정 · 대안 원문 불일치 · 빠진 질문 · 위험도 high · H# 질문 | 사람 / `spec_author` | 기록을 손으로 고치지 않는다. 패키지를 고쳐야 하면 새 B 번호로 다시 보이고 `harness/decisions.py expand` 로 전개한다(clarify 점검표 규칙 1) |
 | `[중복 정의]` | 같은 FR · INV · D 가 정의 줄로 두 번 이상 나옴 (뜻이 둘이면 테스트가 어느 쪽을 지키는지 모른다) | 사람 / `spec_author` | 하나만 남긴다. 뜻을 바꾸려면 새 번호 (append-only) |
-| `[미룸]` | 전체 게이트(릴리스)에서 `deferred` 에 미룬 요구가 남아 있음 | 사람 (설정) · `test_author` (테스트) | 전체 릴리스에서는 미룸 불가(HD-07). 모든 FR 에 대한 테스트를 완성하고 deferred 제거 |
+| `[경계]` | 경계 표의 칸 수 불일치 또는 `승격 근거` 가 허용 형식이 아니거나 정의·승인되지 않은 `D-##`/`DEF-##`/`INV-G#`/표본을 인용 | `spec_author` / 사람 | 허용 근거 형식으로 수정하고 `INV-G#` 사용 시 `config/gates.toml` `product_invariants` 활성화 |
+| `[기본값]` | 명세 파일 안에 `DEF-##` 정의 줄이 있음(`docs/DEFAULTS.md` 에만 정의 가능) | `spec_author` | 명세의 DEF 정의를 제거하고 `docs/DEFAULTS.md` 로 옮기거나 모델 기본값으로 결정 기록에 기재 |
+| `[모호]` | 테스트 `guards` 의 ID 가 여러 명세 파일에 동시에 정의되어 소속이 불분명 | `test_author` | `<기능 폴더>:<ID>` 형식으로 한정 |
+| `[형식]` | 닫히지 않은 코드 블록 등 GT 파서가 해석할 수 없는 문서 형식 오류 | `spec_author` | 닫힘 펜스(```` ``` ```` · `~~~`) 추가 등 형식 복구 |
+| `[미룸]` | 전체 게이트(릴리스)에서 `deferred` 에 미룬 요구가 남아 있음 | 사람 (설정) · `test_author` (테스트) | 전체 릴리스에서는 미룸 불가. 모든 FR 에 대한 테스트를 완성하고 deferred 제거 |
 
 ---
 
@@ -101,11 +79,11 @@ flowchart TD
 
 | 대상 | GT 가 인정하는 형식 | 인정하지 않는 것 |
 |:---|:---|:---|
-| 요구 · 불변식 **정의** | 목록 항목의 첫 낱말 (`- **FR-001**: ...`, `- INV-1: ...`) 또는 표의 첫 칸 (`\| FR-001 \|`) | 산문 속 언급 (`FR-001 은 ...`) — 정방향 대상도 아니고, guards 가 인용하면 역방향 실패 |
+| 요구 · 불변식 **정의** | 목록 항목의 첫 낱말 (`- **FR-001**: ...`, `- **FR-1101**: ...`, `- INV-1: ...`; 3자리 이상 요구 ID `FR-\d{3,}` 허용) 또는 표의 첫 칸 (`\| FR-001 \|`) | 산문 속 언급 (`FR-001 은 ...`) — 정방향 대상도 아니고, guards 가 인용하면 역방향 실패 |
 | 결정 **정의** | 결정 기록의 제목 첫 낱말 (`## D-12 ...`) 또는 표의 첫 칸 (`\| **D-12** \|`) | 본문 문장 속 언급 |
 | 가정 · 명확화 **승격** | 항목(이어진 들여쓰기 줄 포함) 안의 `→ D-##` · `→ H#` (`->` 도 가능). D 는 결정 기록에 정의되어 있어야 한다 | 화살표 없는 `H2` · `D-1`, 괄호 자리표시자 `→ [결정 대기]` · `→ [H2 미결정]` |
-| `[NEEDS CLARIFICATION` 표시 | 대소문자 · 전각 무시 (`[needs clarification`, `［NEEDS CLARIFICATION`) | 인라인 코드(`` `[NEEDS CLARIFICATION: ...]` ``) 안 — 표기법 설명은 여기에 (HD-10) |
-| 경계 승격 근거 | 경계 표 마지막 칸 `승격 근거` 의 `D-##` (쉼표 구분 복수 가능) · `INV-G#` (단독 또는 `D-##` 와 쉼표 목록) · `표본:samples/<원문 파일>` · `피해:<시나리오>` · `DEF-##` · `계약 밖` / `계약 밖: <이유>` | 근거 없는 임의 값 (GT `boundaries` 가 검사) |
+| `[NEEDS CLARIFICATION` 표시 | 대소문자 · 전각 무시 (`[needs clarification`, `［NEEDS CLARIFICATION`) | 인라인 코드(`` `[NEEDS CLARIFICATION: ...]` ``) 안 — 표기법 설명은 여기에 |
+| 경계 승격 근거 | 경계 표 마지막 칸 `승격 근거` 의 `D-##` (쉼표 구분 복수 가능) · `INV-G#` (단독 또는 `D-##` 와 쉼표 목록; **`config/gates.toml` `product_invariants = ["docs/PRODUCT.md"]` 활성화 필요**) · `표본:samples/<원문 파일>` · `피해:<시나리오>` · `DEF-##` · `계약 밖` / `계약 밖: <이유>` | 근거 없는 임의 값 (GT `boundaries` 가 검사) |
 | 검사 밖 | HTML 주석(`<!-- -->`) · 펜스 코드 블록(```` ``` ```` · `~~~`) 안 | — |
 
 ## 6. 슬라이스 설정 (`config/slices.toml`)과 GT
@@ -116,13 +94,13 @@ flowchart TD
   deferred = { "FR-003" = "H2: 합산 규칙 미결정, 다음 슬라이스에서 구현" }
   ```
 - **슬라이스 게이트**: `in_scope` 에 포함된 요구만 테스트 인용을 검사한다. `deferred` 에 등록된 요구는 위반이 아니며 보고서 참고 목록(`(미룸) FR-003`)으로 남는다.
-- **전체 게이트 (릴리스)**: `in_scope` 가 없는 릴리스 판정에서는 `deferred` 가 하나라도 남아 있으면 `[미룸]` 위반으로 실패한다 (HD-07).
+- **전체 게이트 (릴리스)**: `in_scope` 가 없는 릴리스 판정에서는 `deferred` 가 하나라도 남아 있으면 `[미룸]` 위반으로 실패한다.
 
 ---
 
 ## 7. 헌법 관리 및 동기화 (게이트 GC)
 
-- **생성 원칙 (HD-04)**: 에이전트가 읽는 헌법(`.specify/memory/constitution.md`)은 `config/*.toml` 에서 다음 명령으로 생성한다:
+- **생성 원칙**: 에이전트가 읽는 헌법(`.specify/memory/constitution.md`)은 `config/*.toml` 에서 다음 명령으로 생성한다:
   ```sh
   python harness/constitution.py --write
   ```
@@ -149,26 +127,27 @@ flowchart TD
   ```yaml
   - name: run-gates
     type: shell
-    command: python harness/run_gates.py --role implementer --base <슬라이스>-base --slice <슬라이스> --wo <작업 ID>
+    command: python harness/run_gates.py --role implementer --base <기준 태그> --slice <슬라이스> --wo <작업 ID>
   ```
+  (기본 기준 태그 형식: `{compact}-base`, 예: `wo01-base`)
 - **재생된 통과는 판정이 아니다**: Spec Kit 워크플로 재개(resume) 기능은 이전 실행의 캐시 결과를 재생할 수 있다. 하네스의 판정은 반드시 **새로 실행된 실시간 게이트 결과**여야 하며, 캐시된 통과 보고는 판정으로 인정하지 않는다.
 
 ---
 
-## 10. 경계 승격 규칙 및 표본 (V4-07 · V4-11)
+## 10. 경계 승격 규칙 및 표본
 
-- **경계 표 마지막 칸**: 이름은 "승격 근거"이며, 값은 `D-##` (쉼표 구분 복수 가능) · `INV-G#` (단독 또는 `D-##` 와 쉼표 목록) · `표본:samples/<원문 파일>` · `피해:<시나리오>` · `DEF-##` · `계약 밖` / `계약 밖: <이유>` 중 하나여야 한다 (GT `boundaries` 가 검사).
+- **경계 표 마지막 칸**: 이름은 "승격 근거"이며, 값은 `D-##` (쉼표 구분 복수 가능) · `INV-G#` (단독 또는 `D-##` 와 쉼표 목록; **`config/gates.toml` 의 `product_invariants = ["docs/PRODUCT.md"]` 주석 해제 필요**, 테스트 `guards:` 에는 슬라이스 `FR-###` · `INV-#` · `D-##` 를 적는다) · `표본:samples/<원문 파일>` · `피해:<시나리오>` · `DEF-##` · `계약 밖` / `계약 밖: <이유>` 중 하나여야 한다 (GT `boundaries` 가 검사).
 - **승격 3대 규칙**: 계약 안으로 들이려면 다음 세 가지 중 하나여야 한다:
   1. **실제 입력 표본**: 사람이 제공한 원문(`original-*`).
   2. **피해 시나리오**: 데이터 오염 · 상태 전이 파괴 · 기록 손실 피해(`피해:<시나리오>`).
-  3. **공통 기본값**: 사람이 승인한 `DEF-##`(공통 기본값 문서의 승인 칸이 정의된 `D-##` 인 행). `[승인 대기]` 후보 · 자리표시 행은 인용할 수 없다(WO-H88).
+  3. **공통 기본값**: 사람이 승인한 `DEF-##`(공통 기본값 문서의 승인 칸이 정의된 `D-##` 인 행). `[승인 대기]` 후보 · 자리표시 행은 인용할 수 없다.
   위 셋 중 어디에도 해당하지 않으면 **계약 밖**(또는 `계약 밖: <이유>`)으로 분류하며 사람에게 묻지 않는다.
 - **H2 정의**: "승격된 경계의 값 · 소속만 사람이 정한다".
 - **표본 운영**: 사람이 실제 원문 · 거친 예시 1 ~ 2개를 `specs/<기능>/samples/original-*` 로 준다. lead 는 이를 바탕으로 파생 표본 3 ~ 5개(`derived-*`)를 만들어 사람 확인을 받는다. **승격 근거 ① 은 원문만** 해당하며(`samples/` 아래 경로를 나눈 마디 중 하나라도 대소문자 무시 `derived` 로 시작하면 파생으로 판별되어 위반), 파생 표본은 테스트에만 쓴다.
 
 ---
 
-## 11. 계약 밖 기본 동작 및 공통 기본값 (V4-09)
+## 11. 계약 밖 기본 동작 및 공통 기본값
 
 - **전역 불변식 기본 동작**: `PRODUCT.md` 의 전역 불변식(INV-G#)에 다음 기본 규칙을 둔다:
   > "계약 밖 입력은 예외를 밖으로 내지 않고 정해진 일반 거부로 끝나며, 입력과 저장 상태를 바꾸지 않는다. 결과 값의 정확성은 보증하지 않는다."
@@ -180,11 +159,40 @@ flowchart TD
 
 ---
 
-## 12. 위험도 프로필 (V4-11)
+## 12. 위험도 프로필
 
 - **3단계와 손잡이 3개**: 슬라이스마다 사람이 위험도를 고른다 (낮음 · 보통 · 높음):
   1. **S5 검토 예산 (회차)**: 품질 검토자가 공격을 수행할 수 있는 최대 회차 상한.
   2. **승격 엄격도**: 계약 안으로 들이는 경계의 승격 기준 엄격성.
-  3. **변이 분류**: 위험도가 "높음"일 때만 생존 변이 분류를 수행.
+  3. **변이 분류 · 종료 `C9`**: 위험도별 처리 — `low` 는 개수 · 새 변이 표시 후 통과, `medium` 은 새 생존 변이마다 종료 기록에 한 줄 이유를 남기면 통과(누락 · 생존 목록 없음은 차단 또는 H9), `high` · 미확인은 판정 뒤 생존 변이 분류 및 H9 사람 판정 필수(위임 승인: `wait-end H9 --wo <WO> --decisions <N> --delegated` 한 줄, 직접 승인: `wait-start` + `wait-end`).
 - **운영 원칙**: 핵심 유스케이스는 마이크로 테스트로 신속히 검증하고, 세부 경계는 슬라이스 끝에 한 번 묶어 추가하여 매번 H3 재승인을 거치지 않게 한다.
 - **종료 조건**: 예산 안에서 계약 안 피해 결함이 새로 나오지 않는 회차가 나오면 검토를 종료한다. 예산을 넘긴 발견은 다음 슬라이스 목록으로 넘긴다.
+
+---
+
+## 13. 테스트 작성 규칙과 하네스 정책 경계
+
+테스트 작성 규칙과 하네스가 강제하는 범위는 3개 층으로 나눈다.
+
+| 층 | 범위 | 동작 | 대표 규칙 |
+|:---|:---|:---|:---|
+| **1층: Core 판정 신뢰 규칙** | 하네스 Core 게이트 | **강제 / FAIL** | 변이 점수 분모 · `suspicious` 포함, 입장 기준 fail-closed, 역할 · 잠금 · 종료 증거 |
+| **2층: Adapter 도구 호환 · 진단** | 언어 · 도구 어댑터 | **경고 전용** | 도구 특이 제약 진단(예: 테스트 ID 이스케이프 경고). 통과 여부를 바꾸지 않고 조기 안내만 제공 |
+| **3층: 하류 `test_author` · 검토** | 테스트 설계 · 코드 검토 | **설계 기법** | 모듈 수준 대상 함수 호출 금지, 포크 안전 임시 폴더 사용, 원자 쓰기 검증 등. 하네스는 사전 금지 대신 기존 진단 · 테스트별 재현 검사로 포착 |
+
+- **구현자 실행 권한 정책**: 편집 전용 구현자 + 외부 피드백 루프(`delegate_feedback.py`) 방식을 기본 경로로 유지한다. 제한된 테스트 실행 래퍼는 선택적 실험 과제로만 둔다(미구현).
+
+---
+
+## 14. 운영 보강 요약
+
+| 영역 | 대상 | 요약 |
+|:---|:---|:---|
+| **피드백 범위 자동 전달** | `adapters/tools/delegate_feedback.py` | 지시서 머리말 `slice:` 를 자동 파싱해 `run_gates.py --feedback --slice <ID>` 로 전달한다(`--slice` 인자 선택 지정 지원). |
+| **병렬 종료 · 사용량 완화** | `harness/step.py` | C6 에서 다른 슬라이스 소유의 잠긴 테스트와 해당 키만 바뀐 `config/test_lock.json` 은 무시한다(이 슬라이스 테스트 해시 변경·미소유 잠긴 파일은 차단 유지). C5 는 작업 분류(`wo_class`) · `review_run` 누락만 차단하고, 구현 사용량(`model_usage`) 누락 · 회차 빠짐은 비차단 경고(KPI `"미수집"` 표시)로 안내한다. |
+| **동적 테스트 ID 경고** | `adapters/python/adapter.py` | `check_mutation_test_ids` 는 동적 `ids=func` 를 포함해 실제 수집 노드 ID(`--collect-only -q -o addopts=`)를 검사하고, 수집 실패·비표준 트리 출력 시 기존 AST 정적 스캔으로 폴백한다. |
+| **위험도별 입장 검사 단축** | `harness/run_gates.py`, `adapters/python/adapter.py`, `adapters/python/per_test_mutmut.py`, `templates/config/gates.toml` | ① 위험도별 입장 검사 설정(`admission_risk`, 생략 시 전체 위험도 적용·건너뛸 때 `생략(위험 <risk>)` 기록), ② 짝 실행 0회 + 근거 없음 테스트 사전 실패(`early_fail`), ③ 변이 산출물(`mutmut-stats.json` · `*.meta`) 기반 함수 단위 묶음 실행 및 신규 변이 1개 검출 시 조기 중단(`associated_tests_for_mutation`). |
+| **단언 없는 테스트 경고** | `adapters/python/adapter.py`, `harness/run_gates.py` | `check_assertionless_tests` 로 단언(`assert` · `raises`/`warns`/`fail`/`xfail` · 동일 파일 단언 도우미 호출)이 없는 테스트를 GT 에서 비차단 경고로 알린다. |
+| **G6 동시 실행 잠금** | `harness/run_gates.py` | 기계 단위 G6 파일 잠금(`HARNESS_G6_LOCK_FILE` 또는 임시 폴더, 대기 안내 1줄)을 두고, 비-피드백 실행 시작 시 마지막 테스트 검토 결함 > 0 이면 비차단 1줄 경고를 출력한다. |
+| **위임 승인 분리 집계** | `harness/mark.py`, `harness/kpi.py` | `mark.py wait-start/wait-end --delegated` 표시와 단독 `wait-end --delegated` 를 지원한다(플래그 없는 단독 `wait-end` 는 종료 2 유지, 사람·위임 대기 큐 분리). `kpi.py` 는 위임 승인을 사람 대기·막힌 지점 수·결정 수·`spec_confirmed_human_stops` 에서 분리해 `위임 승인` 열·`approvals`(`위임(lead)`)·`--timing`(`위임 승인`)에 따로 표시한다. |
+| **슬라이스 재배치** | `harness/slice_rebase.py` | 범용 4단계 슬라이스 재배치 도구(깨끗한 작업 트리·태그 중복·잠금 파일 확인 → `onto` 리셋 → 체리픽, 충돌 시 원자적 롤백 및 태그·원장 미기록 → `onto` 에 기준 태그 발행 + `mark.py base-tag` 기록). |

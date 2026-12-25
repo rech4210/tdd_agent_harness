@@ -7,9 +7,10 @@ Core 하네스(usage.py)의 스키마에 맞춰 기록한다.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 import sys
 from typing import Any
 
@@ -20,66 +21,6 @@ if str(HARNESS_DIR) not in sys.path:
     sys.path.insert(0, str(HARNESS_DIR))
 
 import usage  # noqa: E402
-
-
-def validate_execution_contract(
-    root: Path,
-    execution_id: str,
-    *,
-    wo: str | None = None,
-    role: str | None = None,
-    agent: str | None = None,
-    workspace: Path | str | None = None,
-) -> dict[str, Any]:
-    """등록된 수동 실행 계약의 유효성과 바인딩을 검증한다 (WO-H69)."""
-    if not execution_id or not isinstance(execution_id, str) or not execution_id.strip():
-        raise ValueError("실행 ID가 비어있습니다.")
-
-    if "/" in execution_id or "\\" in execution_id or ".." in execution_id:
-        raise ValueError(f"올바르지 않은 실행 ID입니다: {execution_id}")
-
-    executions_dir = (root / "reports" / "executions").resolve()
-    contract_file = (executions_dir / execution_id / "contract.json").resolve()
-
-    try:
-        contract_file.relative_to(executions_dir)
-    except ValueError:
-        raise ValueError(f"실행 ID 경로 탈출 감지: {execution_id}")
-
-    if not contract_file.is_file():
-        raise ValueError(f"등록된 실행 계약을 찾을 수 없습니다: {execution_id}")
-
-    try:
-        contract = json.loads(contract_file.read_text(encoding="utf-8"))
-    except Exception as e:
-        raise ValueError(f"실행 계약 JSON 읽기 실패: {e}")
-
-    if not isinstance(contract, dict):
-        raise ValueError("실행 계약 형식이 올바르지 않습니다.")
-
-    if contract.get("run_id") != execution_id:
-        raise ValueError(f"실행 ID 불일치: 계약({contract.get('run_id')}) != 요청({execution_id})")
-
-    if contract.get("mode") != "manual":
-        raise ValueError(f"수동 실행 모드가 아닙니다: {contract.get('mode')}")
-
-    if wo is not None and contract.get("wo") != wo:
-        raise ValueError(f"WO 불일치: 계약({contract.get('wo')}) != 요청({wo})")
-
-    if role is not None and contract.get("role") != role:
-        raise ValueError(f"역할 불일치: 계약({contract.get('role')}) != 요청({role})")
-
-    if agent is not None and contract.get("agent") != agent:
-        raise ValueError(f"에이전트 불일치: 계약({contract.get('agent')}) != 요청({agent})")
-
-    if workspace is not None:
-        c_ws = contract.get("workspace")
-        if not c_ws:
-            raise ValueError("계약에 작업 공간이 정의되지 않았습니다.")
-        if Path(c_ws).resolve() != Path(workspace).resolve():
-            raise ValueError(f"작업 공간 불일치: 계약({Path(c_ws).resolve()}) != 요청({Path(workspace).resolve()})")
-
-    return contract
 
 
 class UsageArgumentParser(argparse.ArgumentParser):
@@ -325,11 +266,74 @@ def parse_delegation(job_dir: Path) -> dict[str, Any]:
     }
 
 
+_WRAPPER_TAG_RE = re.compile(r"^\s*</?(?:USER_REQUEST|ADDITIONAL_METADATA|CONTEXT_SUMMARY|SYSTEM_MESSAGE)[^>]*>\s*$")
+
+
+def _extract_first_user_prompt(tf: Path) -> str:
+    """AGY transcript.jsonl 에서 첫 사용자 지시 한 줄을 뽑는다 (WO-H239 HW-51)."""
+    try:
+        with tf.open("r", encoding="utf-8-sig", errors="replace") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                if row.get("type") == "USER_INPUT" or row.get("source") == "USER_EXPLICIT":
+                    val = row.get("content")
+                    if not isinstance(val, str) or not val.strip():
+                        val = row.get("text")
+                    if not isinstance(val, str) or not val.strip():
+                        continue
+                    for cand in val.splitlines():
+                        if _WRAPPER_TAG_RE.match(cand):
+                            continue
+                        cleaned = re.sub(r"\s+", " ", cand).strip()
+                        if cleaned:
+                            return cleaned[:77] + "..." if len(cleaned) > 80 else cleaned
+    except OSError:
+        pass
+    return "(사용자 지시 없음)"
+
+
+def _format_agy_candidates(files: list[Path], limit: int = 5) -> list[str]:
+    """최근 수정순 최대 limit 개 후보의 ID · 수정 시각(UTC) · 첫 사용자 지시를 포맷한다."""
+    items: list[tuple[float, str, Path]] = []
+    for tf in files:
+        conv_id = tf.parent.parent.parent.name if len(tf.parents) >= 3 else str(tf)
+        try:
+            mtime = tf.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        items.append((mtime, conv_id, tf))
+    items.sort(key=lambda x: (-x[0], x[1]))
+    out: list[str] = []
+    for mtime, conv_id, tf in items[:limit]:
+        ts_str = (
+            datetime.fromtimestamp(mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            if mtime > 0
+            else "unknown"
+        )
+        prompt_line = _extract_first_user_prompt(tf)
+        out.append(f"  후보: {conv_id} | {ts_str} | {prompt_line}")
+    return out
+
+
 def main() -> int:
     """CLI 인자를 파싱하고 사용량 이벤트를 기록한다."""
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, ValueError, OSError):
+                pass
     parser = UsageArgumentParser(description="오프라인 모델 사용량 수집기")
     parser.add_argument("--agy-transcript", default=None, help="AGY 대화 로그 경로 (transcript.jsonl)")
-    parser.add_argument("--agy-find", default=None, help="AGY 대화 내용 검색 문자열")
+    parser.add_argument("--agy-find", default=None, help="AGY 대화 ID(폴더 이름) 또는 대화 내용 검색 문자열")
     parser.add_argument("--agy-root", default=None, help="AGY brain 폴더 경로 (기본값: ~/.gemini/antigravity-cli/brain)")
     parser.add_argument("--codex-session", default=None, help="Codex 세션 로그 경로 (rollout.jsonl)")
     parser.add_argument("--delegation-job", default=None, help="위임 작업 폴더 (.jobs/<job>)")
@@ -346,7 +350,7 @@ def main() -> int:
     parser.add_argument("--cap-unit", default=None, help="상한 단위")
     parser.add_argument("--stop-reason", default=None, help="중단 이유")
     parser.add_argument("--stop-by", default=None, help="중단 주체")
-    parser.add_argument("--execution-id", default=None, help="실행 계약 ID")
+    parser.add_argument("--speculative", action="store_true", help="예비 구현 사용량 표시")
 
     args = parser.parse_args()
 
@@ -374,20 +378,6 @@ def main() -> int:
         print("오류: 출처 인자(--agy-transcript, --agy-find, --codex-session, --delegation-job) 중 정확히 하나만 지정해야 합니다.", file=sys.stderr)
         return 2
 
-    # WO-H69: 실행 계약 바인딩 검증 (로그 파싱 및 기록 전)
-    contract = None
-    if args.execution_id:
-        try:
-            contract = validate_execution_contract(
-                ROOT,
-                args.execution_id,
-                wo=args.wo,
-                role=args.role,
-            )
-        except ValueError as e:
-            print(f"인자 오류: {e}", file=sys.stderr)
-            return 2
-
     # 로그 파일 파싱
     try:
         if args.agy_transcript:
@@ -401,21 +391,31 @@ def main() -> int:
                         tf = d / ".system_generated" / "logs" / "transcript.jsonl"
                         if tf.is_file():
                             transcript_files.append(tf)
-            matches = []
-            for tf in transcript_files:
-                try:
-                    content = tf.read_text(encoding="utf-8", errors="replace")
-                    if args.agy_find in content:
+            exact = [tf for tf in transcript_files if len(tf.parents) >= 3 and tf.parent.parent.parent.name == args.agy_find]
+            if len(exact) == 1:
+                matches = exact
+            else:
+                matches = []
+                for tf in transcript_files:
+                    conv_id = tf.parent.parent.parent.name if len(tf.parents) >= 3 else ""
+                    if args.agy_find in conv_id:
                         matches.append(tf)
-                except Exception:
-                    pass
+                        continue
+                    try:
+                        content = tf.read_text(encoding="utf-8", errors="replace")
+                        if args.agy_find in content:
+                            matches.append(tf)
+                    except Exception:
+                        pass
             if len(matches) == 0:
                 print(f"일치하는 대화가 없습니다: '{args.agy_find}' (위치: {agy_root_path})", file=sys.stderr)
+                for line in _format_agy_candidates(transcript_files):
+                    print(line, file=sys.stderr)
                 return 2
             elif len(matches) > 1:
                 print(f"일치하는 대화가 2개 이상입니다 ({len(matches)}개): '{args.agy_find}'", file=sys.stderr)
-                for m in matches:
-                    print(f"  후보: {m}", file=sys.stderr)
+                for line in _format_agy_candidates(matches):
+                    print(line, file=sys.stderr)
                 return 2
             extracted = parse_agy(matches[0])
         elif args.codex_session:
@@ -428,15 +428,6 @@ def main() -> int:
 
     agent = extracted["agent"]
     run_id = extracted["run_id"]
-
-    # WO-H69: 파싱된 실제 에이전트와 계약 에이전트 일치 검증
-    if args.execution_id and contract:
-        if agent != contract.get("agent"):
-            print(
-                f"인자 오류: 에이전트 불일치 (계약={contract.get('agent')}, 실제={agent})",
-                file=sys.stderr,
-            )
-            return 2
     model = args.model if args.model is not None else extracted.get("model")
     tokens = extracted.get("tokens")
     model_calls = extracted.get("model_calls")
@@ -497,8 +488,8 @@ def main() -> int:
         "stop": stop,
         "condition": condition,
     }
-    if args.execution_id:
-        record_fields["execution_id"] = args.execution_id
+    if args.speculative:
+        record_fields["speculative"] = True
 
     # usage.record 호출을 통해 이벤트 기록
     try:

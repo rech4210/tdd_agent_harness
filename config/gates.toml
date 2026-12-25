@@ -7,8 +7,10 @@
 
 [harness]
 adapter = "python"        # adapters/<이름>/adapter.py. Core 는 언어를 모르고, 도구 실행과 결과 해석은 어댑터가 한다
-locked = ["tests/**", "specs/**"]   # H3 에서 사람이 승인 · 잠그는 경로: 테스트와 명세 (dev/DECISIONS.md HD-02). 소스 옆에 테스트를 두는 언어는 glob 으로
-feedback_gates = ["G2", "G7"]   # 판정 전 피드백으로 구현자에게 돌려줄 게이트, 커버리지는 넣지 않는다 (HD-24)
+locked = ["tests/**", "specs/**"]   # H3 에서 사람이 승인 · 잠그는 경로: 테스트와 명세. 소스 옆에 테스트를 두는 언어는 glob 으로
+feedback_gates = ["G1", "G2", "G7"]   # 판정 전 피드백으로 구현자에게 돌려줄 게이트, 커버리지는 넣지 않는다 (HD-24)
+# 위험도 기반 테스트 입장 검사 범위 (선택). 생략하면 모든 위험도(low · medium · high)에 적용한다 (WO-H219 HW-31)
+# admission_risk = ["medium", "high"]
 # 병합 강제 (HD-28 0a): 이 ref 로 가는 push 전에 게이트를 다시 돌린다 (python harness/prepush.py --install). 서버 쪽 강제는 CI 필수 체크 (docs/enforcement.md)
 # [enforcement] 는 [harness] 아래가 아니라 별도 표로 둔다:
 # [enforcement]
@@ -24,7 +26,7 @@ TZ = "XXX-05:30"
 [[gate]]
 id = "GA"
 name = "역할 배정 제약"
-why = "테스트 작성자와 구현자 등이 같은 모델 계열이면 같은 맹점을 공유한다. 배정이 틀리면 뒤의 판정이 독립적이지 않다"
+why = "만든 세션이 자기 결과를 검토하면 같은 맹점을 그대로 통과시킨다. 배정이 틀리면 뒤의 판정이 독립적이지 않다"
 cmd = ["python", "harness/check_assignments.py"]
 
 [[gate]]
@@ -32,6 +34,12 @@ id = "G0"
 name = "보호 경로 · 우회 패턴 · 테스트 잠금"
 why = "구현자가 테스트나 게이트를 고쳐 통과하는 경로를 먼저 막는다. 이게 뚫리면 뒤의 모든 게이트가 무의미하다"
 cmd = ["python", "harness/check_protected_paths.py", "--base", "{base}", "--role", "{role}"]
+
+[[gate]]
+id = "GS"
+name = "일감 그래프 선언"
+why = "슬라이스 선언(config/slices.toml)의 순환 · 미잠금 계약 · 잠긴 계약 변경 · 다른 슬라이스 파일 침범을 초기에 차단한다"
+cmd = ["python", "harness/slice_graph.py", "check", "--base", "{base}", "--slice", "{slice}"]
 
 [[gate]]
 id = "GT"
@@ -122,5 +130,6 @@ why = "에이전트 코드는 '동작하지만 읽기 어려운' 쪽으로 자�
 cmds = [
   ["xenon", "--max-absolute", "B", "--max-modules", "A", "--max-average", "A", "src/<package>"],
   ["mypy", "--strict", "src/<package>"],
-  ["bandit", "-q", "-r", "src/<package>"],
+  # [tool.bandit] 의 exclude_dirs · tests 로 G7 검사 범위를 줄이지 않는다. skips 는 사람 결정 ID(D-##)를 주석에 적을 때만 추가한다(예: B105 오탐) (사람 결정 H10)
+  ["bandit", "-q", "-c", "pyproject.toml", "-r", "src/<package>"],
 ]

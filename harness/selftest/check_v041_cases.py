@@ -12,6 +12,7 @@ NEXT §2의 예상과 달리 U10 · U11은 이미 OK: 없는 ref는 fetch 실패
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import shutil
 import sys
@@ -25,23 +26,33 @@ from check_upgrade_cases import PY, make_project, make_upstream, sh  # noqa: E40
 from check_v04_cases import CFG, DEFAULTS, SPEC_HEAD, TEST, boundary_bad  # noqa: E402
 from traceability import check_traceability  # noqa: E402
 
+_SHARED_GT_DIR: Path | None = None
 
-def gt(cell: str) -> tuple[bool, list[str], list[str]]:
-    root = Path(tempfile.mkdtemp(prefix="v041-gt-"))
-    try:
-        files = {
-            "specs/001-input/spec.md": SPEC_HEAD + f"| n | 0 ~ | 0 포함 | {cell} |\n",
+
+def _get_shared_gt_dir() -> Path:
+    global _SHARED_GT_DIR
+    if _SHARED_GT_DIR is None or not _SHARED_GT_DIR.exists():
+        root = Path(tempfile.mkdtemp(prefix="v041-gt-"))
+        static_files = {
             "reports/decisions.md": "# 결정 기록\n\n## D-01 n\n\n정수.\n\n## D-02 n\n\n정수.\n",
             "docs/DEFAULTS.md": DEFAULTS,
             "tests/unit/test_input.py": TEST,
         }
-        for rel, content in files.items():
+        for rel, content in static_files.items():
             path = root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8", newline="\n")
-        return check_traceability(CFG, root)
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
+        _SHARED_GT_DIR = root
+        atexit.register(lambda d=root: shutil.rmtree(d, ignore_errors=True))
+    return _SHARED_GT_DIR
+
+
+def gt(cell: str) -> tuple[bool, list[str], list[str]]:
+    root = _get_shared_gt_dir()
+    spec_path = root / "specs/001-input/spec.md"
+    spec_path.parent.mkdir(parents=True, exist_ok=True)
+    spec_path.write_text(SPEC_HEAD + f"| n | 0 ~ | 0 포함 | {cell} |\n", encoding="utf-8", newline="\n")
+    return check_traceability(CFG, root)
 
 
 def m_cases(results: list[tuple[str, bool, str]]) -> None:
@@ -63,7 +74,7 @@ def m_cases(results: list[tuple[str, bool, str]]) -> None:
     case("M05b 첫 빈 항목", ", D-01", False, "승격 근거 올바르지 않음")
     case("M05c 중간 빈 항목", "D-01,, D-02", False, "승격 근거 올바르지 않음")
     case("M06 쉼표 없음", "D-01 D-02", False, "승격 근거 올바르지 않음")
-    case("M07 단일 결정 회귀", "D-01", True)
+    # M07(단일 결정 회귀 "D-01")은 정본 check_v04_cases.py B01 · B14 와 100% 중복되어 제거됨 (WO-H122 H2, DUP-03)
     case("M08 결정 대기 혼합", "[결정 대기], D-01", False, "승격 근거 올바르지 않음")
 
 

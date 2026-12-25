@@ -3,16 +3,16 @@
 지시서 §9-7 (점검 Codex 가 읽기 전용을 넘지 않음) · §9-8 (편집 AGY 가 허용 파일만) · §9-9 (lead 의 diff · 정본 검증).
 
 계약
-R 역할 (config/roles.toml, 사람 승인 HD-52 — 이 사례는 G0 동작으로 확인한다)
+R 역할 (templates/config/roles.toml, 사람 승인 HD-52 — 이 사례는 G0 동작으로 확인한다)
   - doc_editor: docs/HANDOFF.md · reports/** 는 G0 통과. 하네스 소유 docs(예: docs/sdd-integration.md),
     docs/PRODUCT.md · docs/DEFAULTS.md, src/ · tests/ · config/ 는 G0 실패.
   - doc_auditor: 어떤 파일을 바꿔도 G0 실패(reports/ 포함).
-  - [separation] pairs 에 ["doc_auditor", "doc_editor"].
+  - [separation] 에 문서 쌍이 없다(WO-H247: 회사는 따지지 않고 읽기 전용 · 새 세션으로 지킨다).
 A 점검 실행 감싸개 adapters/tools/codex_audit.py (Core 밖, upgrade 로 배포)
-  `--workspace <git 작업 사본> --prompt-file <파일> --out <파일> [--model gpt-6-luna] [--effort medium]
+  `--workspace <git 작업 사본> --prompt-file <파일> --out <파일> [--model <모델>] [--effort medium]
    [--cap-seconds 900] [--codex-bin codex] [--print-plan]`
-  - 실행 명령 = [<codex-bin>, "exec", "-s", "read-only", "-m", <model>, "-c", 'model_reasoning_effort="<effort>"',
-    "-C", <workspace>, "-o", <out>, <프롬프트 파일 내용>]. --codex-bin 이 .py 로 끝나면 앞에 현재 파이썬을 붙인다.
+  - 실행 명령 = [<codex-bin>, "exec", "-s", "read-only", ("-m", <model>), "-c", 'model_reasoning_effort=<effort>',
+    "-C", <workspace>, "-o", <out>, "-"]. 프롬프트 파일은 닫힌 stdin 으로 전달한다. --codex-bin 이 .py 로 끝나면 앞에 현재 파이썬을 붙인다.
     `--print-plan` 은 {"cmd": [...]} JSON 한 줄을 출력하고 실행하지 않는다(종료 0).
   - 명령에 "-s" "read-only" 가 붙어서 정확히 한 번. "workspace-write" · "danger-full-access" · "--dangerously" ·
     "--full-auto" 는 어디에도 없다. --model · --effort 값이 "-" 로 시작하면 종료 2.
@@ -109,7 +109,7 @@ def main() -> int:
     try:
         # ── R: 역할 (G0 동작) ──
         p = make_project(base, "proj")
-        shutil.copy(ROOT / "config" / "roles.toml", p / "config" / "roles.toml")
+        shutil.copy(ROOT / "templates" / "config" / "roles.toml", p / "config" / "roles.toml")
         (p / ".gitignore").write_text("__pycache__/\n*.pyc\n", encoding="utf-8")
         (p / "docs").mkdir(exist_ok=True)
         for d in ("HANDOFF.md", "PRODUCT.md", "DEFAULTS.md", "sdd-integration.md"):
@@ -125,8 +125,11 @@ def main() -> int:
              all(c == 1 for c in got_bad.values()), str(got_bad))
         got_a = {x: g0(p, "doc_auditor", x) for x in ["reports/audit.md", "docs/HANDOFF.md"]}
         case("R03 doc_auditor: reports 포함 어떤 변경도 G0 실패", all(c == 1 for c in got_a.values()), str(got_a))
-        pairs = tomllib.loads((ROOT / "config" / "roles.toml").read_text(encoding="utf-8")).get("separation", {}).get("pairs", [])
-        case("R04 분리 쌍 [doc_auditor, doc_editor]", ["doc_auditor", "doc_editor"] in pairs, str(pairs[-2:]))
+        # WO-H213: 계열 쌍은 기본값에서 모두 권장 쌍(advisory_pairs)
+        sep = tomllib.loads((ROOT / "templates" / "config" / "roles.toml").read_text(encoding="utf-8")).get("separation", {})
+        pairs = sep.get("advisory_pairs", [])
+        case("R04 문서 감사 · 편집은 회사가 같아도 경고하지 않음 (WO-H247)",
+             not any({"doc_auditor", "doc_editor"} == set(x) for x in [*pairs, *sep.get("pairs", [])]), str(pairs))
 
         # ── A: 점검 실행 감싸개 ──
         has_a = (p / "adapters" / "tools" / "codex_audit.py").exists()
@@ -151,10 +154,19 @@ def main() -> int:
             cmd = []
         idx = [i for i, x in enumerate(cmd) if x == "-s"]
         joined = " ".join(cmd)
-        case("A01 --print-plan: exec · -s read-only 정확히 한 번 · -m gpt-6-luna · -C · -o · 프롬프트 내용, 실행 안 함",
-             has_a and len(idx) == 1 and cmd[idx[0] + 1] == "read-only" and "exec" in cmd and "-m" in cmd
-             and cmd[cmd.index("-m") + 1] == "gpt-6-luna" and str(ws) in cmd and str(out_dir / "plan.md") in cmd
-             and cmd[-1] == prompt.read_text(encoding="utf-8") and not (out_dir / "plan.md").exists(), str(cmd)[:300])
+        case("A01 --print-plan: exec · -s read-only 정확히 한 번 · 모델 설정 없으면 -m 없음(codex 기본, WO-H242) · -C · -o · stdin('-') · 따옴표 없는 effort, 실행 안 함",
+             has_a and len(idx) == 1 and cmd[idx[0] + 1] == "read-only" and "exec" in cmd and "-m" not in cmd
+             and str(ws) in cmd and str(out_dir / "plan.md") in cmd
+             and cmd[-1] == "-" and "model_reasoning_effort=medium" in cmd
+             and prompt.read_text(encoding="utf-8") not in cmd and not (out_dir / "plan.md").exists(), str(cmd)[:300])
+        r_m = tool(p, "codex_audit.py", *common, "--out", str(out_dir / "plan-m.md"), "--model", "m-explicit",
+                   "--print-plan") if has_a else None
+        try:
+            cmd_m = json.loads(r_m.stdout.strip().splitlines()[-1])["cmd"] if r_m and r_m.returncode == 0 else []
+        except Exception:
+            cmd_m = []
+        case("A01b --model 을 주면 -m <모델> 을 그대로 붙인다",
+             "-m" in cmd_m and cmd_m[cmd_m.index("-m") + 1] == "m-explicit", str(cmd_m)[:200])
         case("A02 금지 인자 없음 (workspace-write · danger-full-access · --dangerously · --full-auto)",
              bool(cmd) and not any(b in joined for b in ("workspace-write", "danger-full-access", "--dangerously", "--full-auto")), joined[:200])
         r_inj = tool(p, "codex_audit.py", *common, "--out", str(out_dir / "i.md"), "--model", "--dangerously-bypass-approvals-and-sandbox") if has_a else None

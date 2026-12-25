@@ -95,6 +95,12 @@ def main() -> int:
         subprocess.run(["git", "add", "-A"], cwd=p, check=True, capture_output=True)
         subprocess.run(["git", "commit", "-qm", "gates"], cwd=p, check=True, capture_output=True)
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=p, capture_output=True, text=True).stdout.strip()
+        # WO-H214 B9: 결함 0 검토 → 잠금 뒤의 구현자 전체 실행만 판정(purpose verdict)
+        (p / "reports").mkdir(exist_ok=True)
+        with (p / "reports" / "events.jsonl").open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps({"ts": "2026-01-01T00:00:00Z", "kind": "review_run", "wo": "WO-31", "reviewer": "x",
+                                 "round": 1, "contract_defects": 0, "head": head}) + "\n")
+            fh.write(json.dumps({"ts": "2026-01-01T00:00:01Z", "kind": "test_lock", "wo": "WO-31"}) + "\n")
         r_full = run(p, "harness/run_gates.py", "--role", "implementer", "--base", "HEAD", "--wo", "WO-31")
         r_only = run(p, "harness/run_gates.py", "--role", "implementer", "--base", "HEAD", "--wo", "WO-31", "--only", "G2")
         runs = [e for e in events(p) if e.get("kind") == "gate_run"]
@@ -235,6 +241,44 @@ def main() -> int:
              f"exits={r0.returncode},{r2.returncode} added={len(u2) - 1}")
         r3 = run(p, "adapters/tools/collect_usage.py", "--agy-find", "work_orders/WO-44.md", "--agy-transcript", str(t1), *common)
         case("F03 --agy-find 과 다른 출처를 함께 주면 종료 2", r3.returncode == 2, str(r3.returncode))
+
+        # ── F04 · F05: WO-H239 HW-51 (대화 ID 검색 · 최근 후보 5개) ──
+        import os as _os
+        import time as _time
+        agy_b = base / "agy239"
+        base_mt = _time.time() - 600
+        for i in range(7):
+            cid = f"conv-239-{i}"
+            tf = agy_transcript(agy_b, cid)
+            txt = tf.read_text(encoding="utf-8")
+            extra_txt = f"WO-99 요청 {i}"
+            if i == 1:
+                extra_txt = "부모 대화: conv-239-0 언급"
+            txt = txt.replace('"USER_EXPLICIT"', f'"USER_EXPLICIT", "content": "<USER_REQUEST>\\n{extra_txt}\\n</USER_REQUEST>"')
+            tf.write_text(txt, encoding="utf-8")
+            _os.utime(tf, (base_mt + i * 10, base_mt + i * 10))
+        common2 = ["--wo", "WO-99", "--role", "implementer", "--agy-root", str(agy_b / "brain")]
+        r4 = run(p, "adapters/tools/collect_usage.py", "--agy-find", "conv-239-0", *common2)
+        u4 = [e for e in events(p) if e.get("kind") == "model_usage" and e.get("wo") == "WO-99"]
+        case(
+            "F04 --agy-find <정확한 대화 ID>: 다른 대화 본문에 ID 가 섞여도 폴더명 일치 1건으로 기록",
+            r4.returncode == 0 and len(u4) == 1 and u4[0].get("run_id") == "conv-239-0",
+            f"exit={r4.returncode} got={[e.get('run_id') for e in u4]} err={(r4.stdout + r4.stderr)[-200:]}",
+        )
+        r5_zero = run(p, "adapters/tools/collect_usage.py", "--agy-find", "no-such-session-zzz", *common2)
+        r5_multi = run(p, "adapters/tools/collect_usage.py", "--agy-find", "conv-239-", *common2)
+        u5 = [e for e in events(p) if e.get("kind") == "model_usage" and e.get("wo") == "WO-99"]
+        zero_cands = [ln for ln in r5_zero.stderr.splitlines() if ln.strip().startswith("후보:")]
+        multi_cands = [ln for ln in r5_multi.stderr.splitlines() if ln.strip().startswith("후보:")]
+        case(
+            "F05 --agy-find 0개·다중(7개) → 종료 2 · 기록 없음 · 최근 후보 최대 5개(ID·시각·첫 지시)",
+            r5_zero.returncode == 2 and r5_multi.returncode == 2 and len(u5) == 1
+            and len(zero_cands) == 5 and len(multi_cands) == 5
+            and "conv-239-6" in multi_cands[0] and "WO-99 요청 6" in multi_cands[0]
+            and "conv-239-0" not in "\n".join(multi_cands) and "conv-239-1" not in "\n".join(multi_cands)
+            and "T" in multi_cands[0] and "Z" in multi_cands[0],
+            f"exits=({r5_zero.returncode},{r5_multi.returncode}) added={len(u5)-1} z={len(zero_cands)} m={multi_cands}",
+        )
     finally:
         shutil.rmtree(base, ignore_errors=True)
 

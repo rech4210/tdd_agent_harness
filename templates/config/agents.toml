@@ -1,17 +1,36 @@
-# 에이전트 → 모델 계열 (프로젝트 소유, 사람만 고친다: H10). 분리 제약(roles.toml [separation])은 '계열'로 판단한다.
-# 계열 = 학습 출처가 같아 같은 맹점을 공유할 가능성이 큰 묶음.
+# 에이전트 → 모델 계열 (프로젝트 소유). 분리 제약(roles.toml [separation])은 '계열'로 판단한다.
+# family 는 사람만 고친다(H10). 계열 = 학습 출처가 같아 같은 맹점을 공유할 가능성이 큰 묶음.
 # 새 에이전트를 쓰려면 여기 먼저 등록한다. 이름은 assignments.toml 과 작업 지시서 머리말의 agent 와 같아야 한다.
 # 사람이 직접 역할을 맡으면 family = "human" 으로 등록한다.
+#
+# 에이전트마다 운용 값을 둘 수 있다 (WO-H242). 사용자가 /harness-models 스킬이나
+#   python adapters/tools/harness_models.py set --agent <이름> ... --apply
+# 로 바꾼다 — H10 의 명시적 예외라 역할 재승인이 필요 없다(family 는 그대로 승인 대상).
+#   model    = ""   비우면 Claude 작업자는 지금 세션 모델, 그 밖의 도구는 도구 기본 모델
+#   effort   = ""   비우면 도구 기본값
+#   fallback = []   한도(quota · limit)에 걸렸을 때 차례로 쓸 "에이전트:모델". 비우면 자동으로 낮추지 않고 멈춘다
 #
 # 예:
 # [agents.claude]
 # family = "anthropic"
+# model = ""
+# effort = ""
+# fallback = []
 #
 # [agents.codex]
 # family = "openai"
+# model = ""
+# effort = ""
+# fallback = ["claude:<모델 이름>"]
 #
 # [agents.gemini]
 # family = "google"
 
 [agents.human]
 family = "human"
+
+# 세션 방식: auto | continue | new. 최종 PASS 검토는 설정과 상관없이 늘 새 세션이다.
+# implementer auto = 이어 쓸 수 있는 작업자면 이어서(같은 원인 두 번 연속 거부 · 모델이 바뀌면 새 세션)
+[sessions]
+implementer = "auto"
+reviewer = "auto"

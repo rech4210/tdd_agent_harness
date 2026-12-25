@@ -11,6 +11,8 @@
   upgrade.py 가 그대로면 “자기 교체” 를 출력하지 않는다.
 - 커밋하지 않는다(H10).
 
+H190 경량화: upgrade 소유권 보장(U10 · U11 안 고친 문서는 갱신 · 고친 문서는 보존, U12 · U14 역할 구간, U15 · U16 자기 교체)만 남김.
+(U17 · U18 삭제 — U17 은 부재 단언, U18 은 내부 인자 검증. U13 은 외부 검토 r1 지적으로 복원.)
 사용: python harness/selftest/check_upgrade_history_cases.py
 """
 
@@ -33,6 +35,9 @@ TM = "docs/threat-model.md"
 HZ = "docs/human-zones.md"
 CL_TPL = "templates/roles/claude-lead/CLAUDE.md"
 CX_TPL = "templates/roles/codex-lead/CLAUDE.md"
+CM_CL_TPL = "templates/roles/common/CLAUDE.md"
+CM_AG_TPL = "templates/roles/common/AGENTS.md"
+CL_AG_TPL = "templates/roles/claude-lead/AGENTS.md"
 
 
 def commit(repo: Path, msg: str) -> str:
@@ -73,8 +78,11 @@ def main() -> int:
     try:
         # A: 지난 기록이 문서 사본보다 앞섬 (시험 #18 b · c 재현)
         up, proj = setup(base, "a")
+        old_cl_ag = (up / CL_AG_TPL).read_text(encoding="utf-8").strip()
+        (proj / "AGENTS.md").write_text(f"<!-- harness:roles:begin -->\n{old_cl_ag}\n<!-- harness:roles:end -->\n",
+                                        encoding="utf-8", newline="\n")
         append(up / TM, "\n<!-- C1 -->\n")
-        append(up / CL_TPL, "\n- C1 템플릿 줄\n")
+        append(up / CM_CL_TPL, "\n- C1 공통 템플릿 줄\n")
         c1 = commit(up, "C1")
         # 옛 upgrade 가 문서 · 구간을 안 고친 채 기록만 C1 으로 올린 상태
         (proj / "harness" / "UPSTREAM").write_text(c1 + "\n", encoding="utf-8", newline="\n")
@@ -82,7 +90,8 @@ def main() -> int:
         commit(proj, "record ahead of copies, project edits human-zones")
         append(up / TM, "\n<!-- C2 -->\n")
         append(up / HZ, "\n<!-- C2 -->\n")
-        append(up / CL_TPL, "\n- C2 템플릿 줄\n")
+        append(up / CM_CL_TPL, "\n- C2 공통 템플릿 줄\n")
+        append(up / CM_AG_TPL, "\n- C2 공통 AGENTS 줄\n")
         commit(up, "C2")
         u = upgrade(proj)
         out = u.stdout + u.stderr
@@ -93,30 +102,42 @@ def main() -> int:
         case("U11 프로젝트가 고친 문서 → 그대로, 건너뜀 줄에 경로",
              "프로젝트 수정" in hz and "C2" not in hz and any(HZ in l for l in skips(out)), out)
         c = (proj / "CLAUDE.md").read_text(encoding="utf-8")
-        case("U12 기록보다 오래된 템플릿 판의 역할 구간 → 대상 템플릿으로",
-             block(c) == (up / CL_TPL).read_text(encoding="utf-8").strip()
-             and not any("CLAUDE.md" in l for l in skips(out)), c[-200:] + " || " + out)
-        case("U17 upgrade.py 가 그대로면 “자기 교체” 출력 없음", "자기 교체" not in out and MARK not in out, out)
+        ag = (proj / "AGENTS.md").read_text(encoding="utf-8")
+        case("U12 기록보다 오래된 공통판 · 옛 프리셋 구간 → 대상 공통 템플릿으로",
+             block(c) == (up / CM_CL_TPL).read_text(encoding="utf-8").strip()
+             and block(ag) == (up / CM_AG_TPL).read_text(encoding="utf-8").strip()
+             and not any("CLAUDE.md" in l for l in skips(out))
+             and not any("AGENTS.md" in l for l in skips(out)),
+             c[-200:] + " || " + out)
 
-        # B: 지난 기록 없음 + 두 프리셋이 맞는 역할 구간
+        # B: 지난 기록 없음 + 두 옛 프리셋과 같은 역할 구간은 공통판이 정본이라 전환 · 사용자 수정 구간은 건너뜀
         up, proj = setup(base, "b")
         (proj / "harness" / "UPSTREAM").unlink()
-        commit(proj, "no record")
-        old_cl = (up / CL_TPL).read_text(encoding="utf-8")
-        before_block = block((proj / "CLAUDE.md").read_text(encoding="utf-8"))
-        (up / CX_TPL).write_text(old_cl, encoding="utf-8", newline="\n")
+        old_cl = (up / CL_TPL).read_text(encoding="utf-8").strip()
+        (proj / "CLAUDE.md").write_text(f"<!-- harness:roles:begin -->\n{old_cl}\n<!-- harness:roles:end -->\n",
+                                        encoding="utf-8", newline="\n")
+        user_ag = "# 직접 고친 구간\n"
+        (proj / "AGENTS.md").write_text(f"<!-- harness:roles:begin -->\n{user_ag}<!-- harness:roles:end -->\n",
+                                        encoding="utf-8", newline="\n")
+        commit(proj, "no record, ambiguous legacy CLAUDE and edited AGENTS")
+        (up / CX_TPL).write_text(old_cl + "\n", encoding="utf-8", newline="\n")
         append(up / TM, "\n<!-- C1 -->\n")
         commit(up, "C1 codex-lead template equals claude-lead C0")
         append(up / CL_TPL, "\n- C2 claude-lead\n")
         append(up / CX_TPL, "\n- C2 codex-lead\n")
+        append(up / CM_CL_TPL, "\n- C2 common\n")
         commit(up, "C2")
         u = upgrade(proj)
         out = u.stdout + u.stderr
         case("U13 지난 기록이 없어도 이력의 판과 같은 문서 → 대상 내용으로",
              u.returncode == 0 and (proj / TM).read_bytes() == (up / TM).read_bytes(), out)
         c = (proj / "CLAUDE.md").read_text(encoding="utf-8")
-        case("U14 두 프리셋 이력과 맞는 역할 구간 → 그대로, 건너뜀 줄에 CLAUDE.md · 모호",
-             block(c) == before_block and any("CLAUDE.md" in l and "모호" in l for l in skips(out)), out)
+        ag = (proj / "AGENTS.md").read_text(encoding="utf-8")
+        case("U14 두 옛 프리셋 이력과 맞는 역할 구간 → 공통판으로 전환 · 구간 안 수정본은 건너뜀",
+             block(c) == (up / CM_CL_TPL).read_text(encoding="utf-8").strip()
+             and not any("CLAUDE.md" in l for l in skips(out))
+             and block(ag) == user_ag.strip()
+             and any("AGENTS.md" in l and "프로젝트가 수정함" in l for l in skips(out)), out)
 
         # C: 자기 교체 — 상류가 upgrade.py 를 바꿈
         up, proj = setup(base, "c")
@@ -140,13 +161,6 @@ def main() -> int:
              and (proj / TM).read_bytes() == (up / TM).read_bytes()
              and (proj / "harness" / "upgrade.py").read_bytes() == (up / "harness" / "upgrade.py").read_bytes()
              and rec == c1 and git(proj, "rev-list", "--count", "HEAD").stdout.strip() == count0, out)
-        # 리드 판정에서 추가: 내부 이어 실행 인자의 대상 검증
-        rec_before = (proj / "harness" / "UPSTREAM").read_bytes()
-        bad = subprocess.run([PY, "harness/upgrade.py", "--continue-from", "0" * 40], cwd=proj,
-                             capture_output=True, text=True, encoding="utf-8", errors="replace")
-        case("U18 --continue-from 대상이 커밋이 아니면 종료 1, UPSTREAM 그대로",
-             bad.returncode == 1 and (proj / "harness" / "UPSTREAM").read_bytes() == rec_before,
-             f"rc={bad.returncode} {bad.stdout[-150:]}")
     except RuntimeError as e:
         case("U00 준비: new_project", False, str(e))
     finally:

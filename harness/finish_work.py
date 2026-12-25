@@ -1,6 +1,6 @@
 """작업 완료 검증 래퍼 (WO-H71, P3).
 
-Core(check_manual), step.py(--check close), 문서 최신성 검사(check_docs_fresh.py),
+Core(check_manual), step.py(--check close), 문서 최신성 검사(선택),
 KPI 산출 도구(kpi.py)를 통합 검증하는 래퍼.
 """
 
@@ -25,6 +25,7 @@ if str(REPO_ROOT) not in sys.path:
 
 # 기존 테스트 seam을 위한 execution 모듈 노출
 import execution
+import textio
 
 KIND_ROLE_MAP = {
     "code": "implementer",
@@ -143,7 +144,7 @@ def run_post_core_checks(
                 except Exception as se:
                     blockers.append(f"Failed to execute step.py: {se}")
 
-    # 지원되는 태스크의 경우 문서 최신성 검사기(scripts/check_docs_fresh.py) 실행
+    # 지원되는 태스크의 경우 선택적 문서 최신성 검사기 실행
     if kind in KIND_ROLE_MAP:
         docs_script = root / "scripts" / "check_docs_fresh.py"
         if docs_script.is_file():
@@ -164,12 +165,12 @@ def run_post_core_checks(
                 }
                 if p_docs.returncode != 0:
                     blockers.append(
-                        f"check_docs_fresh.py failed (exit {p_docs.returncode}): {p_docs.stderr.strip() or p_docs.stdout.strip()}"
+                        f"Document freshness check failed (exit {p_docs.returncode}): {p_docs.stderr.strip() or p_docs.stdout.strip()}"
                     )
             except Exception as de:
-                blockers.append(f"Failed to execute check_docs_fresh.py: {de}")
+                blockers.append(f"Failed to execute document freshness check: {de}")
         else:
-            advice.append("scripts/check_docs_fresh.py is absent; manual documentation check required")
+            advice.append("Optional document freshness checker is not configured; manual documentation check required")
 
     # 감사 보고서(audit_report) 검증
     if not audit_report or not isinstance(audit_report, str) or not audit_report.strip():
@@ -474,6 +475,7 @@ def finish_work(
 
 
 def main() -> int:
+    textio.configure_stdio()
     parser = argparse.ArgumentParser(description="Finish work verification wrapper (WO-H71)")
     default_root = Path(__file__).resolve().parents[1]
     parser.add_argument("--root", default=str(default_root), help="Repository root path")

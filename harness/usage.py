@@ -67,13 +67,24 @@ def record(**fields: Any) -> dict[str, Any] | None:
         raise ValueError("model_calls는 0 이상의 정수여야 합니다")
 
     round_val = fields.get("round")
-    if round_val is not None and (not isinstance(round_val, int) or round_val < 0):
+    if round_val is not None and (isinstance(round_val, bool) or not isinstance(round_val, int) or round_val < 0):
         raise ValueError("round는 0 이상의 정수여야 합니다")
 
-    existing = read_events()
-    for ev in existing:
-        if ev.get("kind") == "model_usage" and ev.get("agent") == agent and ev.get("run_id") == run_id:
-            return None
+    if fields.get("speculative") is not None and not isinstance(fields.get("speculative"), bool):
+        raise ValueError("speculative는 bool이어야 합니다")
+
+    corr = fields.get("correction")
+    is_correction = (
+        isinstance(corr, dict)
+        and bool(corr.get("of_ts"))
+        and isinstance(corr.get("reason"), str)
+        and bool(corr["reason"].strip())
+    )
+    if not is_correction:
+        existing = read_events()
+        for ev in existing:
+            if isinstance(ev, dict) and ev.get("kind") == "model_usage" and ev.get("agent") == agent and ev.get("run_id") == run_id:
+                return None
 
     payload = dict(fields)
     payload.pop("kind", None)

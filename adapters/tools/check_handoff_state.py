@@ -87,6 +87,12 @@ def extract_state_lines(content: str | None) -> list[str]:
 
 
 def main() -> None:
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, ValueError, OSError):
+                pass
     parser = StateArgumentParser(description="상태 줄 검사 도구")
     parser.add_argument("--base", required=True, help="기준 git rev (예: HEAD, HEAD~1)")
     parser.add_argument("--file", default="docs/HANDOFF.md", help="검사 대상 파일 경로 (기본값: docs/HANDOFF.md)")
@@ -124,7 +130,7 @@ def main() -> None:
     actual_path = rel_path
     target_lower = rel_path.lower()
     ls_proc = subprocess.run(
-        ["git", "ls-files", "--", rel_path],
+        ["git", "-c", "core.quotepath=false", "ls-files", "-z", "--", rel_path],
         cwd=repo_root,
         capture_output=True,
         text=True,
@@ -133,8 +139,9 @@ def main() -> None:
     )
     found = False
     if ls_proc.returncode == 0:
-        for line in ls_proc.stdout.splitlines():
-            clean_line = line.strip()
+        for clean_line in ls_proc.stdout.split("\0"):
+            if not clean_line:
+                continue
             if clean_line.lower() == target_lower:
                 actual_path = clean_line
                 found = True
@@ -142,7 +149,7 @@ def main() -> None:
 
     if not found:
         ls_all = subprocess.run(
-            ["git", "ls-files"],
+            ["git", "-c", "core.quotepath=false", "ls-files", "-z"],
             cwd=repo_root,
             capture_output=True,
             text=True,
@@ -150,8 +157,9 @@ def main() -> None:
             errors="replace",
         )
         if ls_all.returncode == 0:
-            for line in ls_all.stdout.splitlines():
-                clean_line = line.strip()
+            for clean_line in ls_all.stdout.split("\0"):
+                if not clean_line:
+                    continue
                 if clean_line.lower() == target_lower:
                     actual_path = clean_line
                     break

@@ -16,11 +16,13 @@ import sys
 from adapter_loader import load_adapter
 from constitution import render as render_constitution
 from paths import CONFIG, ROOT
+import textio
 
 PLACEHOLDER = "<package>"
 
 
 def main() -> int:
+    textio.configure_stdio()
     ap = argparse.ArgumentParser()
     ap.add_argument("--package", required=True, help="프로젝트의 최상위 패키지(모듈) 이름")
     args = ap.parse_args()
@@ -41,7 +43,14 @@ def main() -> int:
 
     # 업그레이드 기준: 클론한 커밋 = 지금 하네스 소유 경로의 상류 판. upgrade.py 가 상류에서 지운 파일을 가려낼 때 쓴다
     record = ROOT / "harness" / "UPSTREAM"
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True)
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
     if not record.exists() and head.returncode == 0:
         record.write_text(head.stdout.strip() + "\n", encoding="utf-8", newline="\n")
         print(f"업그레이드 기준 기록: harness/UPSTREAM = {head.stdout.strip()[:10]}")
@@ -54,10 +63,12 @@ def main() -> int:
 
     print(
         "\n다음 단계\n"
-        "  1. python harness/doctor.py                 도구 설치 확인\n"
+        "  1. python adapters/python/setup_env.py --dry-run\n"
+        "     python adapters/python/setup_env.py       환경 설치 및 doctor.py 자동 점검 (macOS/Linux는 python3)\n"
+        "     (수동 재점검은 설치된 가상환경 Python으로 harness/doctor.py 실행)\n"
         "  2. python harness/roles.py --preset <이름> [--slice <ID>]   역할 프리셋 적용 · 에이전트 등록 · 첫 슬라이스 배정 (사람)\n"
         "  3. specify · clarify → 결정 기록 → 테스트 (docs/sdd-integration.md, docs/slice-lifecycle.md)\n"
-        "  4. 테스트 승인(H3) 뒤 python harness/check_protected_paths.py --write-lock   (테스트 + 명세 잠금)\n"
+        "  4. 테스트 승인(H3) 뒤 python harness/check_protected_paths.py --write-lock --wo <WO>   (테스트 + 명세 잠금)\n"
         "  5. python harness/run_gates.py --role implementer --base <기준 커밋> --wo <지시서>\n"
         "  설정(config/*.toml)을 고치면: python harness/constitution.py --write"
     )

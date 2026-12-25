@@ -1,4 +1,4 @@
-"""P3 wrapper boundaries; existing Core and step fixtures remain authoritative."""
+"""P3 wrapper boundaries (WO-H190: kept document, audit-input binding, code dispatch and manual-accept blockers)."""
 from pathlib import Path
 import importlib.util
 import json

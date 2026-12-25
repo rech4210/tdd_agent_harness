@@ -10,12 +10,7 @@ X 해석 (kpi.py):
   - wo_class_for(이벤트, wo) → {"tier", "risk", "basis"} 또는 None. prospective 기록이 있으면 그중 가장 나중 것,
     없으면 retrospective 중 가장 나중 것. 소급 기록은 작업 전 배정을 덮지 못한다. confirmed_by 가 비었거나 tier · risk ·
     basis 가 목록 밖인 기록은 무시한다. “나중” = 이벤트 순서(파일 순서).
-  - 채우기: model_usage 의 tier · risk 가 None 인 필드만 그 WO 의 분류 값으로 채운다. 값이 있는 필드는 덮어쓰지 않는다.
-  - time_observations(이벤트, prospective_only=False): 기존 계약에 채우기를 더한다. prospective_only=True 이면
-    wo_class_for(...)["basis"] == "prospective" 인 WO 의 기록만 남긴다(model_usage 에 값이 직접 있어도 분류가 없으면 제외).
-  - “## 기본값 보정 제안 (적용은 사용자 확인)”: 관측은 prospective_only=True. 기존 “티어·위험도 미상: N건 제외” 줄
-    (채운 뒤에도 tier 나 risk 가 없는 기록 수)에 더해 “작업 전 배정 없음: M건 제외” 줄(채운 뒤 값은 있으나 WO 에
-    prospective 분류가 없는 기록 수, 중복 run 한 번).
+  - (기본값 보정 제안 · 채우기 · time_observations 는 KPI 전용이라 WO-H190 에서 제거했다.)
   - “## 작업 지시서별” 표에 “분류” 열: wo_class_for 결과를 “T2 · low · 작업 전” / “T2 · low · 소급”, 없으면 “—”.
   - kpi.py 는 이벤트 파일을 바꾸지 않는다.
 
@@ -34,8 +29,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PY = sys.executable
 sys.path.insert(0, str(ROOT / "harness"))
-
-PROPOSAL = "기본값 보정 제안 (적용은 사용자 확인)"
 
 
 def make_project(base: Path, name: str) -> Path:
@@ -173,42 +166,12 @@ def main() -> int:
              norm == {"확인자 없음": None, "확인자 공백": None, "목록 밖": None, "무효 뒤 유효": ("low", "prospective")},
              str(norm))
 
-        def keys(evs: list[dict], prospective_only: bool = False) -> object:
-            try:
-                g = kpi.time_observations(evs, prospective_only=prospective_only)
-            except Exception as ex:
-                return repr(ex)
-            return sorted((k[0], k[1], len(v)) for k, v in g.items())
-        got = keys([cls("WO-X1", tier="T2", risk="low"), usage("f1"),
-                    usage("f2", task="T2", tier="T1"), usage("f3", task="T3", risk="high")])
-        case("X03 채우기: 빈 필드만 분류 값으로 (T2·low ×1, T1·low ×1, T2·high ×1)",
-             got == [("T1", "low", 1), ("T2", "high", 1), ("T2", "low", 1)], str(got))
-        evs = [cls("WO-P"), usage("g1", wo="WO-P"),
-               cls("WO-R", basis="retrospective"), usage("g2", wo="WO-R"),
-               usage("g3", wo="WO-D", tier="T2", risk="low"),
-               cls("WO-PR"), cls("WO-PR", risk="high", basis="retrospective"), usage("g4", wo="WO-PR")]
-        all_ = keys(evs)
-        pro = keys(evs, prospective_only=True)
-        case("X04 prospective_only: 작업 전 분류가 있는 WO 만 (소급 · 직접 값만 있는 WO 제외), 기본값은 모두",
-             all_ == [("T2", "low", 4)] and pro == [("T2", "low", 2)], f"all={all_} pro={pro}")
-
-        # 제안 절: 작업 전 분류 WO 5개 → 제안, 직접 값만 2건 · 소급 1건 제외, 미상 1건
-        evs = []
-        for i in range(5):
-            evs += [cls(f"WO-A{i}"), usage(f"h{i}", wo=f"WO-A{i}", seconds=60.0 * (i + 1))]
-        evs += [usage("d1", wo="WO-D1", tier="T2", risk="low"), usage("d2", wo="WO-D2", tier="T2", risk="low"),
-                usage("d2", wo="WO-D2", tier="T2", risk="low"),  # 중복 run 은 한 번
-                cls("WO-R1", basis="retrospective"), usage("r1", wo="WO-R1"),
-                usage("u1", wo="WO-U1")]
+        evs = [cls("WO-A0"), usage("h0", wo="WO-A0", seconds=60.0),
+               cls("WO-R1", basis="retrospective"), usage("r1", wo="WO-R1"),
+               usage("d1", wo="WO-D1", tier="T2", risk="low")]
         p2 = make_project(base, "x")
         write_events(p2, evs)
         before = (p2 / "reports" / "events.jsonl").read_bytes()
-        prop_rows, raw = kpi_section(p2, PROPOSAL)
-        val = [r_.get("제안 값(초)") for r_ in prop_rows]
-        tail = raw.split("작업 전 배정 없음", 1)[1].split("건", 1)[0] if "작업 전 배정 없음" in raw else ""
-        mtail = raw.split("미상", 1)[1].split("건", 1)[0] if "미상" in raw else ""
-        case("X05 제안 절: 작업 전 분류 5건으로 240 제안, “작업 전 배정 없음: 3건”, “미상: 1건”",
-             val == ["240"] and tail.strip(" :") == "3" and mtail.strip(" :") == "1", raw[:200])
         wo_rows, _ = kpi_section(p2, "작업 지시서별")
         by = {r_.get("WO"): r_.get("분류") for r_ in wo_rows}
         case("X06 작업 지시서별 “분류” 열: 작업 전 · 소급 · 없음(—)",

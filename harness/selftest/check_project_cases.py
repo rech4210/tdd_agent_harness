@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -19,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PY = sys.executable
 BEGIN, END = "<!-- harness:roles:begin -->", "<!-- harness:roles:end -->"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from harness_fixture import copy_default_config, copy_harness_tree
+from harness_fixture import block_family_pairs, copy_default_config, copy_harness_tree
 
 UPSTREAM_ONLY = {
     "README.md": "# tdd-agent-harness (upstream README)\n\n하네스 저장소 README — 새 프로젝트에 가면 안 된다.\n",
@@ -94,6 +95,9 @@ def project_cases(base: Path, up: Path, results: list[tuple[str, bool, str]]) ->
     p = new_project(up, t, "--package", "demo_app")
     results.append(("N03 상류 하네스 경로에 커밋 안 된 변경 → 거부, 대상 안 만듦", p.returncode == 1 and not t.exists(),
                     p.stdout + p.stderr))
+    results.append(("H230-E18 dirty OWNED_PATHS 오류 메시지에 실제 파일명 포함",
+                    p.returncode == 1 and "harness/doctor.py" in p.stderr,
+                    p.stdout + p.stderr))
     sh(up, "git", "checkout", "--", "harness/doctor.py")
 
     (up / "templates" / "stray.md").write_text("x\n", encoding="utf-8")
@@ -142,6 +146,14 @@ def project_cases(base: Path, up: Path, results: list[tuple[str, bool, str]]) ->
     results.append(("N01a 생성 → 종료 코드 0", ok, p.stdout + p.stderr))
     if not ok:
         return
+    p8 = p.stdout.split("다음 단계:", 1)[-1] if "다음 단계:" in p.stdout else ""
+    bare_doctor = re.search(r"(?<![/\\])\bpython3?(?:\.exe)?\s+harness/doctor\.py", p8)
+    results.append((
+        "H230-E15 new_project P8 다음 단계 명령: && 없음, setup_env.py · doctor.py · --non-interactive 포함, .venv 없는 python doctor.py 없음",
+        bool(p8) and "&&" not in p8 and "setup_env.py" in p8 and "doctor.py" in p8
+        and "--non-interactive" in p8 and bare_doctor is None,
+        p8,
+    ))
     must = ["harness/run_gates.py", "harness/new_project.py", "harness/roles.py", "adapters/python",
             "templates/roles/codex-lead/preset.toml", "config/gates.toml", "docs/slice-lifecycle.md",
             "docs/harness-sync.md", ".gitignore", ".gitattributes", "README.md", "docs/HANDOFF.md"]
@@ -181,8 +193,13 @@ def project_cases(base: Path, up: Path, results: list[tuple[str, bool, str]]) ->
     filled = "demo_app" in rendered["README.md"] and head[:10] in rendered["README.md"] \
         and "proj" in rendered["docs/HANDOFF.md"]
     results.append(("N10 틀 채움 (남은 {{ }} 없음, 이름 · 패키지 · 상류 커밋)", not left and filled, str(left)))
-    results.append(("N08a 역할 없이 만들면 안내 문서 없음",
-                    not (proj / "AGENTS.md").exists() and not (proj / "CLAUDE.md").exists(), ""))
+    common_agents = (up / "templates" / "roles" / "common" / "AGENTS.md").read_text(encoding="utf-8").strip()
+    common_claude = (up / "templates" / "roles" / "common" / "CLAUDE.md").read_text(encoding="utf-8").strip()
+    results.append(("N08a 역할 없이 만들어도 공통 안내 문서 설치",
+                    (proj / "AGENTS.md").is_file() and (proj / "CLAUDE.md").is_file()
+                    and block((proj / "AGENTS.md").read_text(encoding="utf-8")) == [common_agents]
+                    and block((proj / "CLAUDE.md").read_text(encoding="utf-8")) == [common_claude],
+                    ""))
 
     # 받기: 첫 커밋 뒤 upgrade 가 그대로 돈다 (상류와 이력이 이어지지 않아도)
     git_identity(proj)
@@ -208,8 +225,9 @@ def project_cases(base: Path, up: Path, results: list[tuple[str, bool, str]]) ->
     agents = tomllib.loads((proj2 / "config" / "agents.toml").read_text(encoding="utf-8")).get("agents", {}) \
         if p.returncode == 0 else {}
     ok = p.returncode == 0 and agents.get("codex", {}).get("family") == "openai" \
-        and len(block((proj2 / "AGENTS.md").read_text(encoding="utf-8"))) == 1
-    results.append(("N08b --roles codex-lead → 에이전트 등록 · 안내 문서", ok, p.stdout + p.stderr))
+        and block((proj2 / "AGENTS.md").read_text(encoding="utf-8")) == [common_agents] \
+        and block((proj2 / "CLAUDE.md").read_text(encoding="utf-8")) == [common_claude]
+    results.append(("N08b --roles codex-lead → 에이전트 등록 · 공통 안내 문서 유지", ok, p.stdout + p.stderr))
     remote = sh(proj2, "git", "remote", "get-url", "upstream", check=False).stdout.strip()
     results.append(("N05c --upstream 지정 → 그 주소", remote == "https://example.invalid/agent-harness.git", remote))
 
@@ -219,9 +237,11 @@ def make_roles_repo(base: Path) -> Path:
     repo.mkdir(parents=True)
     shutil.copytree(ROOT / "harness", repo / "harness", ignore=shutil.ignore_patterns("__pycache__", "UPSTREAM"))
     copy_default_config(repo / "config")
+    # WO-H213: 기본값은 계열 쌍을 막지 않는다 — 거부 사례(R08)를 위해 막는 쌍을 켠 프로젝트로 만든다
+    block_family_pairs(repo / "config", [("test_author", "adversary")])
     shutil.copytree(ROOT / "templates" / "roles", repo / "templates" / "roles")
     fixtures = {
-        "bad-sep": 'about = "x"\n[agents.codex]\nfamily = "openai"\n[assign]\ntest_author = "codex"\nimplementer = "codex"\n',
+        "bad-sep": 'about = "x"\n[agents.codex]\nfamily = "openai"\n[assign]\nadversary = "codex"\ntest_author = "codex"\n',  # 막는 쌍 (WO-H212: implementer↔adversary 는 권장 쌍)
         "conflict": 'about = "x"\n[agents.codex]\nfamily = "google"\n',
         "ghost": 'about = "x"\n[agents.codex]\nfamily = "openai"\n[assign]\nimplementer = "nobody"\n',
         "quote": 'about = "x"\n[agents.qq]\nfamily = "open\\"ai"\n',
@@ -246,8 +266,8 @@ def role_cases(base: Path, results: list[tuple[str, bool, str]]) -> None:
     (repo / "CLAUDE.md").write_text(claude_original, encoding="utf-8", newline="\n")
 
     p = roles(repo, "--list")
-    results.append(("R01 --list → 프리셋 이름 · 설명 (codex-lead · claude-lead)", p.returncode == 0 and "codex-lead" in p.stdout
-                    and "claude-lead" in p.stdout and "적대적 검토" in p.stdout, p.stdout + p.stderr))
+    results.append(("R01 --list → 프리셋 이름 (codex-lead · claude-lead)", p.returncode == 0 and "codex-lead" in p.stdout
+                    and "claude-lead" in p.stdout, p.stdout + p.stderr))
 
     before = snapshot(repo)
     p = roles(repo, "--preset", "nope")
@@ -265,24 +285,25 @@ def role_cases(base: Path, results: list[tuple[str, bool, str]]) -> None:
                     and fam == {"human": "human", "codex": "openai", "agy": "google", "claude": "anthropic"},
                     p.stdout + p.stderr + str(fam)))
     results.append(("R03b --slice 없음 → 배정 파일 그대로", (repo / "config" / "assignments.toml").read_bytes() == assign_before, ""))
-    agents_md = (repo / "AGENTS.md").read_text(encoding="utf-8") if (repo / "AGENTS.md").exists() else ""
-    want = (preset_dir / "AGENTS.md").read_text(encoding="utf-8").strip()
-    results.append(("R03c AGENTS.md 생성, 구간 하나 = 프리셋 문서", block(agents_md) == [want], agents_md[:120]))
+    results.append(("R03c roles.py 는 AGENTS.md 를 만들지 않는다 (공통판 유지)",
+                    not (repo / "AGENTS.md").exists(), ""))
     claude_md = (repo / "CLAUDE.md").read_text(encoding="utf-8")
-    want_c = (preset_dir / "CLAUDE.md").read_text(encoding="utf-8").strip()
-    results.append(("R05a 기존 CLAUDE.md (다른 도구 구간 포함) 보존 + 하네스 구간 하나",
-                    claude_md.startswith(claude_original.rstrip("\n")) and block(claude_md) == [want_c], claude_md[:200]))
+    results.append(("R05a 기존 CLAUDE.md (다른 도구 구간 포함) 바이트 그대로 보존",
+                    claude_md == claude_original and not block(claude_md), claude_md[:200]))
 
     after = snapshot(repo)
     p = roles(repo, "--preset", "codex-lead")
     results.append(("R04 다시 적용 → 바이트까지 같음 (멱등)", p.returncode == 0 and snapshot(repo) == after, p.stdout + p.stderr))
 
+    want_c = (preset_dir / "CLAUDE.md").read_text(encoding="utf-8").strip()
     (preset_dir / "CLAUDE.md").write_text(want_c + "\n\n- 새 줄\n", encoding="utf-8", newline="\n")
     p = roles(repo, "--preset", "codex-lead")
+    p2 = roles(repo, "--preset", "claude-lead")
     claude_md = (repo / "CLAUDE.md").read_text(encoding="utf-8")
-    results.append(("R05b 프리셋 문서가 바뀌면 구간만 교체 (다른 도구 구간 그대로)",
-                    p.returncode == 0 and block(claude_md) == [want_c + "\n\n- 새 줄"]
-                    and "<!-- other-tool:begin -->\nKIT\n<!-- other-tool:end -->" in claude_md, claude_md[-200:]))
+    results.append(("R05b 프리셋 문서 변경 · 다른 프리셋 적용에도 CLAUDE.md · AGENTS.md 미변경",
+                    p.returncode == 0 and p2.returncode == 0
+                    and claude_md == claude_original and not (repo / "AGENTS.md").exists(),
+                    claude_md[-200:]))
 
     p = roles(repo, "--preset", "codex-lead", "--slice", "001-state")
     slices = tomllib.loads((repo / "config" / "assignments.toml").read_text(encoding="utf-8")).get("slice", {})
@@ -324,12 +345,26 @@ def role_cases(base: Path, results: list[tuple[str, bool, str]]) -> None:
                     p.returncode == 1 and "Traceback" not in p.stderr and snapshot(r16) == before, p.stdout + p.stderr))
 
     clean = make_roles_repo(base / "r17")
-    (clean / "AGENTS.md").mkdir()
-    before = snapshot(clean)
+    (clean / "config" / "assignments.toml").unlink()
+    (clean / "config" / "assignments.toml").mkdir()
+    agents_r17 = (clean / "config" / "agents.toml").read_bytes()
     p = roles(clean, "--preset", "codex-lead", "--slice", "S7")
-    results.append(("R17 안내 문서를 쓸 수 없음 (같은 이름 폴더) → 종료 코드 1, 설정 무변경 (먼저 모두 준비한 뒤 쓴다)",
-                    p.returncode == 1 and "Traceback" not in p.stderr and snapshot(clean) == before,
+    results.append(("R17 배정 파일을 쓸 수 없음 (같은 이름 폴더) → 종료 코드 1, agents.toml 무변경 (먼저 모두 준비한 뒤 쓴다)",
+                    p.returncode == 1 and "Traceback" not in p.stderr
+                    and (clean / "config" / "agents.toml").read_bytes() == agents_r17,
                     p.stdout + p.stderr))
+
+    # H231-U07 / U08: --slice 미지정 시 다음 단계 힌트 + 권장 형식 외 slice ID 비차단 경고
+    u07 = make_roles_repo(base / "u07")
+    p_u08 = roles(u07, "--preset", "codex-lead")
+    p_u07 = roles(u07, "--preset", "codex-lead", "--slice", "slice1", "--dry-run")
+    results.append((
+        "H231-U07-U08 roles.py: --slice 없음 시 다음 단계 힌트, slice1 비차단 종료 0",
+        p_u08.returncode == 0
+        and "python harness/roles.py --preset codex-lead --slice <ID>" in p_u08.stdout
+        and p_u07.returncode == 0,
+        f"u08={p_u08.returncode}/{p_u08.stdout[-160:]!r} u07={p_u07.returncode}/{p_u07.stderr[-160:]!r}",
+    ))
 
 
 def main() -> int:
@@ -342,6 +377,136 @@ def main() -> int:
         project_cases(base, up, results)
         if (ROOT / "harness" / "roles.py").exists():
             role_cases(base, results)
+
+        # WO-H229: DEP-E01 (adapter.doctor POSIX resolve + FileNotFoundError), DEP-E14 (doctor.py assignments guard + Python >=3.12),
+        #          DEP-U01 (run_gates.proc_env PYTHONUTF8/WSL_UTF8 + CP949 console safe output)
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        sys.path[:0] = [str(ROOT / "harness"), str(ROOT)]
+        from adapters.python import adapter as py_ad  # noqa: PLC0415
+        import run_gates as rg_mod  # noqa: PLC0415
+
+        with patch.object(py_ad, "os", SimpleNamespace(name="posix", sep="/", environ=os.environ)), \
+                patch.object(py_ad, "resolve_command", return_value=["/fake/venv/bin/mutmut", "--version"]) as mock_res, \
+                patch.object(py_ad.subprocess, "run", side_effect=FileNotFoundError("mutmut")):
+            doc_rows = py_ad.doctor()
+        mm_row = next((r for r in doc_rows if r[0] == "변이 도구 mutmut"), None)
+        results.append((
+            "H229-E01 adapter.doctor() POSIX mutmut resolve_command 사용 및 FileNotFoundError 포착",
+            mm_row is not None and mm_row[1] is False and mock_res.called and "pip install" in mm_row[2],
+            f"mm_row={mm_row!r} called={mock_res.called}",
+        ))
+
+        # DEP-E14: doctor.py with missing and broken assignments.toml must not traceback
+        doc_miss = base / "doc_miss"
+        new_project(up, doc_miss, "--package", "demo_doc")
+        (doc_miss / "config" / "assignments.toml").unlink()
+        env_cp949 = {**os.environ, "PYTHONIOENCODING": "cp949", "PYTHONUTF8": "0"}
+        p_dm = subprocess.run([PY, "harness/doctor.py"], cwd=doc_miss, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", env=env_cp949)
+        doc_bad = base / "doc_bad"
+        new_project(up, doc_bad, "--package", "demo_doc2")
+        (doc_bad / "config" / "assignments.toml").write_text("[slice.bad\n", encoding="utf-8")
+        p_db = subprocess.run([PY, "harness/doctor.py"], cwd=doc_bad, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", env=env_cp949)
+        results.append((
+            "H229-E14 doctor.py assignments.toml 누락·문법 오류 시 트레이스백 없음(CP949 포함)",
+            p_dm.returncode == 1 and "Traceback" not in p_dm.stderr
+            and p_db.returncode == 1 and "Traceback" not in p_db.stderr and "assignments.toml" in p_db.stdout,
+            f"dm={p_dm.returncode}/{p_dm.stderr[-120:]} db={p_db.returncode}/{p_db.stderr[-120:]}",
+        ))
+
+        # DEP-U01: run_gates.proc_env() sets PYTHONUTF8=1 (Core stays OS-agnostic); adapter sets WSL_UTF8=1 on Windows
+        pe = rg_mod.proc_env()
+        fake_env: dict[str, str] = {}
+        with patch.object(py_ad, "os", SimpleNamespace(name="nt", sep="\\", environ=fake_env)):
+            py_ad.wrap_mutation(["mutmut", "--version"], {})
+        results.append((
+            "H229-U01 run_gates.proc_env() PYTHONUTF8=1 (Core 중립) 및 adapter Windows WSL_UTF8=1 설정",
+            pe.get("PYTHONUTF8") == "1" and fake_env.get("WSL_UTF8") == "1",
+            f"PYTHONUTF8={pe.get('PYTHONUTF8')!r} adapter_WSL_UTF8={fake_env.get('WSL_UTF8')!r}",
+        ))
+
+        # H230-E12 / F02: --commit 사전 git 작성자 검사 (git var 실제 규칙 일치)
+        empty_cfg = base / "empty_gitconfig"
+        empty_cfg.write_text("", encoding="utf-8")
+        user_cfg = base / "user_gitconfig"
+        user_cfg.write_text("[user]\nname = User\nemail = user@example.invalid\n", encoding="utf-8")
+        ac_cfg = base / "ac_gitconfig"
+        ac_cfg.write_text(
+            "[author]\nname = Author\nemail = author@example.invalid\n"
+            "[committer]\nname = Committer\nemail = committer@example.invalid\n",
+            encoding="utf-8",
+        )
+        empty_home = base / "empty_home"
+        empty_home.mkdir(exist_ok=True)
+        base_iso_env = {
+            k: v for k, v in os.environ.items()
+            if k not in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
+                         "GIT_COMMITTER_EMAIL", "EMAIL", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
+                         "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0")
+        }
+        base_iso_env["GIT_CONFIG_NOSYSTEM"] = "1"
+        base_iso_env["HOME"] = str(empty_home)
+        base_iso_env["USERPROFILE"] = str(empty_home)
+
+        noid_env = {
+            **base_iso_env,
+            "GIT_CONFIG_GLOBAL": str(empty_cfg),
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "user.useConfigOnly",
+            "GIT_CONFIG_VALUE_0": "true",
+        }
+        t_noid = base / "commit_noid"
+        p_noid = subprocess.run(
+            [PY, "harness/new_project.py", str(t_noid), "--package", "demo_noid", "--commit"],
+            cwd=up, capture_output=True, text=True, encoding="utf-8", errors="replace", env=noid_env,
+        )
+
+        ws_env = {**base_iso_env, "GIT_CONFIG_GLOBAL": str(user_cfg), "GIT_AUTHOR_NAME": "   "}
+        t_ws = base / "commit_ws"
+        p_ws = subprocess.run(
+            [PY, "harness/new_project.py", str(t_ws), "--package", "demo_ws", "--commit"],
+            cwd=up, capture_output=True, text=True, encoding="utf-8", errors="replace", env=ws_env,
+        )
+
+        ac_env = {**base_iso_env, "GIT_CONFIG_GLOBAL": str(ac_cfg)}
+        t_ac = base / "commit_ac"
+        p_ac = subprocess.run(
+            [PY, "harness/new_project.py", str(t_ac), "--package", "demo_ac", "--commit"],
+            cwd=up, capture_output=True, text=True, encoding="utf-8", errors="replace", env=ac_env,
+        )
+        n_ac = sh(t_ac, "git", "rev-list", "--count", "HEAD", check=False).stdout.strip() \
+            if p_ac.returncode == 0 else "?"
+
+        ok_env = {
+            **base_iso_env,
+            "GIT_CONFIG_GLOBAL": str(empty_cfg),
+            "GIT_AUTHOR_NAME": "Tester",
+            "GIT_AUTHOR_EMAIL": "tester@example.invalid",
+            "GIT_COMMITTER_NAME": "Tester",
+            "GIT_COMMITTER_EMAIL": "tester@example.invalid",
+        }
+        t_withid = base / "commit_withid"
+        p_withid = subprocess.run(
+            [PY, "harness/new_project.py", str(t_withid), "--package", "demo_withid", "--commit"],
+            cwd=up, capture_output=True, text=True, encoding="utf-8", errors="replace", env=ok_env,
+        )
+        n_commits = sh(t_withid, "git", "rev-list", "--count", "HEAD", check=False).stdout.strip() \
+            if p_withid.returncode == 0 else "?"
+        results.append((
+            "H230-E12 new_project --commit: 미설정·공백 GIT_AUTHOR_NAME 거부, author/committer·환경변수 허용",
+            p_noid.returncode == 1 and not t_noid.exists()
+            and "user.name" in p_noid.stderr and "git config --global" in p_noid.stderr
+            and p_ws.returncode == 1 and not t_ws.exists()
+            and p_ac.returncode == 0 and n_ac == "1"
+            and p_withid.returncode == 0 and n_commits == "1",
+            f"noid={p_noid.returncode}/exists={t_noid.exists()} "
+            f"ws={p_ws.returncode}/exists={t_ws.exists()} "
+            f"ac={p_ac.returncode}/n={n_ac}/{p_ac.stderr.strip()[:100]} "
+            f"withid={p_withid.returncode}/n={n_commits}/{p_withid.stderr.strip()[:100]}",
+        ))
     finally:
         shutil.rmtree(base, ignore_errors=True)
 

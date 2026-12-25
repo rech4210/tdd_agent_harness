@@ -115,6 +115,7 @@ class Flow:
     def __init__(self) -> None:
         self.dir = Path(tempfile.mkdtemp(prefix="sdd-flow-"))
         self.results: list[tuple[str, bool, str]] = []
+        self.last_details: dict[str, str] = {}  # 직전 게이트 실행의 게이트별 원인(FM1)
 
     def sh(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
         return subprocess.run(list(args), cwd=self.dir, capture_output=True, text=True, check=check)
@@ -130,14 +131,26 @@ class Flow:
         self.sh("git", "commit", "-qm", msg)
 
     def gates(self, role: str, base: str, only: str = ONLY) -> dict[str, str]:
-        self.sh(PY, "harness/run_gates.py", "--role", role, "--base", base, "--wo", "WO-01", "--only", only, "--keep-going",
-                check=False)
-        report = json.loads((self.dir / "reports" / "gate_report.json").read_text(encoding="utf-8"))
+        report_path = self.dir / "reports" / "gate_report.json"
+        report_path.unlink(missing_ok=True)  # 실행기가 보고서 전에 죽으면 직전 단계 보고서를 읽지 않게
+        p = self.sh(PY, "harness/run_gates.py", "--role", role, "--base", base, "--wo", "WO-01", "--only", only,
+                    "--keep-going", check=False)
+        try:
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.last_details = {"run_gates": f"보고서 없음 (종료 {p.returncode})\n{p.stdout}\n{p.stderr}"}
+            return {"run_gates": "FAIL"}
+        self.last_details = {g["id"]: str(g.get("detail", "")) for g in report["gates"]}
         return {g["id"]: {True: "PASS", False: "FAIL"}.get(g["passed"], "SKIP") for g in report["gates"]}
 
     def expect(self, name: str, got: dict[str, str], fail: set[str]) -> None:
         bad_gates = {k for k, v in got.items() if v == "FAIL"}
-        self.results.append((name, bad_gates == fail, f"FAIL={sorted(bad_gates)} 기대={sorted(fail)}"))
+        detail = f"FAIL={sorted(bad_gates)} 기대={sorted(fail)}"
+        if bad_gates != fail:  # FM1: 어긋난 게이트마다 원인(게이트 detail 끝부분)을 함께
+            for gid in sorted(bad_gates ^ fail):
+                detail += f"\n    [{gid} {got.get(gid, '실행 안 됨')}] 원인 끝부분:" + "".join(
+                    f"\n      {line[:300]}" for line in (self.last_details.get(gid) or "(detail 없음)").splitlines()[-20:])
+        self.results.append((name, bad_gates == fail, detail))
 
     def setup(self) -> None:
         copy_harness_tree(self.dir)

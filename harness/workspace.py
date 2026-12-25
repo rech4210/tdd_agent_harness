@@ -13,6 +13,11 @@ import sys
 import tomllib
 from pathlib import Path
 
+try:
+    from harness import textio
+except ImportError:  # harness/ 를 sys.path 에 두고 실행할 때
+    import textio
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -66,6 +71,8 @@ def build_plan(root: Path, base: str, profile: str, config: str = "config/worksp
         cwd=root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     if proc.returncode != 0:
         raise ValueError(f"cannot resolve base commit '{base}': {proc.stderr.strip()}")
@@ -77,6 +84,8 @@ def build_plan(root: Path, base: str, profile: str, config: str = "config/worksp
         cwd=root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     if type_proc.returncode != 0 or type_proc.stdout.strip() != "blob":
         raise ValueError(f"config '{config}' not found as blob in commit {base_sha}")
@@ -86,6 +95,8 @@ def build_plan(root: Path, base: str, profile: str, config: str = "config/worksp
         cwd=root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     if blob_proc.returncode != 0:
         raise ValueError(f"cannot resolve blob id for '{config}' in commit {base_sha}")
@@ -153,7 +164,7 @@ def build_plan(root: Path, base: str, profile: str, config: str = "config/worksp
 
     # 4. Read Git tree at base_sha
     tree_proc = subprocess.run(
-        ["git", "ls-tree", "-r", "-z", base_sha],
+        ["git", "-c", "core.quotepath=false", "ls-tree", "-r", "-z", base_sha],
         cwd=root,
         capture_output=True,
     )
@@ -235,23 +246,14 @@ def plan_subcommand(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        try:
-            sys.stdout.reconfigure(encoding="utf-8", newline="\n")
-        except Exception:
-            pass
-    if hasattr(sys.stderr, "reconfigure"):
-        try:
-            sys.stderr.reconfigure(encoding="utf-8", newline="\n")
-        except Exception:
-            pass
+    textio.configure_stdio(newline="\n")
 
     parser = WorkspaceArgumentParser(prog="workspace.py", description="Workspace policy and planning")
     subparsers = parser.add_subparsers(dest="subcommand", required=True)
 
     plan_parser = subparsers.add_parser("plan", help="Generate workspace plan")
     plan_parser.add_argument("--base", default="HEAD", help="Base commit-ish (default: HEAD)")
-    plan_parser.add_argument("--profile", default="harness_dev", help="Profile name (default: harness_dev)")
+    plan_parser.add_argument("--profile", default="consumer", help="Profile name (default: consumer)")
     plan_parser.add_argument("--config", default="config/workspace.toml", help="Policy configuration path")
 
     args = parser.parse_args()

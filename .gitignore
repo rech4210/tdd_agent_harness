@@ -7,5 +7,5 @@ reports/runs/
 
 # Per-machine executable paths. Never ship one user's absolute tool locations.
 /.local-tools.json
-# Local isolated run origins and scratch files; recovery: dev/ARCHIVE-INDEX.md.
+# Local isolated run origins and scratch files.
 /.jobs/

@@ -229,6 +229,14 @@ CASES += [
          files=namespace_files("001-a:FR-001, 009-x:FR-001", "002-b:FR-001")),
     Case("H05-R01", "같은 파일 안 중복은 여전히 위반", False, "[중복 정의]",
          files=namespace_files("001-a:FR-001", "002-b:FR-001", duplicate=True)),
+    # --- H220 (U-6): 3자리 이상 요구 ID 허용 ---
+    Case("H220-01", "4자리 요구 ID(FR-1101) 정의 · guards 인용 허용", True,
+         files={
+             "specs/001-money/spec.md": spec_with("- **FR-002**", "- **FR-1101**: 네 자리 요구 ID 도 허용한다\n- **FR-002**"),
+             "tests/unit/test_money.py": TEST.replace("FR-001, FR-002", "FR-001, FR-002, FR-1101"),
+         }),
+    Case("H220-02", "2자리 요구 ID(FR-01) 는 ID 형식 위반", False, "[ID]",
+         files={"tests/unit/test_money.py": TEST.replace("FR-001, FR-002", "FR-001, FR-002, FR-01")}),
 ]
 
 

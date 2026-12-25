@@ -8,6 +8,7 @@ P01 ~ P12 · P22a ~ P22c · P23 · P25. 나머지 14개 (섞기 · 형식 거부
 
 from __future__ import annotations
 
+import atexit
 import shutil
 import sys
 import tempfile
@@ -42,27 +43,41 @@ PRODUCT = """# 제품
 U = "정의되지 않은 불변식: '{}'"
 PCFG = {**CFG, "product_invariants": ["docs/PRODUCT.md"]}
 
+_SHARED_GT_DIR: Path | None = None
 
-def gt(cell: str, cfg: dict | None = None, product: str | None = PRODUCT,
-       spec_head: str = SPEC_HEAD) -> tuple[bool, list[str], list[str]]:
-    root = Path(tempfile.mkdtemp(prefix="v042-gt-"))
-    try:
-        files = {
-            "specs/001-input/spec.md": spec_head + f"| n | 0 ~ | 0 포함 | {cell} |\n",
+
+def _get_shared_gt_dir() -> Path:
+    global _SHARED_GT_DIR
+    if _SHARED_GT_DIR is None or not _SHARED_GT_DIR.exists():
+        root = Path(tempfile.mkdtemp(prefix="v042-gt-"))
+        static_files = {
             "specs/001-input/samples/original-1.json": "{}\n",
             "reports/decisions.md": DECISIONS,
             "docs/DEFAULTS.md": DEFAULTS,
             "tests/unit/test_input.py": TEST,
         }
-        if product is not None:
-            files["docs/PRODUCT.md"] = product
-        for rel, content in files.items():
+        for rel, content in static_files.items():
             path = root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8", newline="\n")
-        return check_traceability(PCFG if cfg is None else cfg, root)
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
+        _SHARED_GT_DIR = root
+        atexit.register(lambda d=root: shutil.rmtree(d, ignore_errors=True))
+    return _SHARED_GT_DIR
+
+
+def gt(cell: str, cfg: dict | None = None, product: str | None = PRODUCT,
+       spec_head: str = SPEC_HEAD) -> tuple[bool, list[str], list[str]]:
+    root = _get_shared_gt_dir()
+    spec_path = root / "specs/001-input/spec.md"
+    spec_path.parent.mkdir(parents=True, exist_ok=True)
+    spec_path.write_text(spec_head + f"| n | 0 ~ | 0 포함 | {cell} |\n", encoding="utf-8", newline="\n")
+    prod_path = root / "docs/PRODUCT.md"
+    if product is not None:
+        prod_path.parent.mkdir(parents=True, exist_ok=True)
+        prod_path.write_text(product, encoding="utf-8", newline="\n")
+    elif prod_path.exists():
+        prod_path.unlink()
+    return check_traceability(PCFG if cfg is None else cfg, root)
 
 
 def p_cases(results: list[tuple[str, bool, str]]) -> None:
@@ -112,7 +127,7 @@ def p_cases(results: list[tuple[str, bool, str]]) -> None:
          cfg={**PCFG, "id_patterns": {"product_invariant": r"PI-\d+"}},
          product="# 제품\n\n| ID | 불변식 |\n|:---|:---|\n| PI-1 | n 은 정수다 |\n")
 
-    # 회귀: 설정이 있어도 기존 형식은 그대로
+    # 회귀: PCFG(product_invariants 설정 활성)에서도 기존 형식은 그대로 (H122-I1 보존)
     for cid, cell in (("P24a", "D-01"), ("P24b", "D-01, D-02"), ("P24c", "DEF-01"), ("P24d", "계약 밖")):
         ok, bad, notes = gt(cell)
         want = "계약 안 0 · 계약 밖 1" if cell == "계약 밖" else "계약 안 1 · 계약 밖 0"

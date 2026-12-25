@@ -10,16 +10,10 @@ B 사용량 스키마 (harness/usage.py): record(**필드) 가 model_usage 이�
 C 집계 (kpi.py):
   - “## 사용량 (역할 × 에이전트)”: 위임 요청 수(중복 run 한 번), 모델 내부 호출 수, 토큰(모르는 run 이 있으면 “부분 (확인 a/b)”),
     캐시 입력 포함 여부, 상한 도달 수. 공급자를 넘어 합산하지 않는다(행 = 역할 × 에이전트).
-  - “## 기본값 보정 제안 (적용은 사용자 확인)”: 묶음 = 티어 · 위험도 · 역할 · 에이전트 · 모델 · 실행 경로 · 권한.
-    티어나 위험도를 모르는 기록은 제외하고 그 수를 적는다. 관측 단위는 작업(wo, task) — 시간 상한은 작업의 첫 요청 시간.
-  - p75_proposal(관측): 작업 중복은 처음 것만. 5개 미만 → “표본 부족”. 상한 도달 관측은 모든 값보다 큰 것으로 정렬하고
-    최근접 순위 k = ceil(0.75·n) 번째가 상한 도달이면 “산정 불가”, 아니면 그 값으로 “제안”.
   - 작업 지시서별 표에 검토 회차 · 계약 안 결함 · 예산 연장 · 예산 중단 · 실패 사례(첫→마지막).
-  - kpi.py 는 설정 파일을 바꾸지 않는다(제안만).
-  - 표기: 토큰 · 호출 수는 구분자 없는 정수, 제안 값은 기록 단위(초) 그대로. p75_proposal 반환 = {"status", "value", "n"}
-    (n = 중복을 뺀 작업 수, 제안이 아니면 value = None). time_observations(이벤트) → {묶음 키: [{"task", "value", "censored"}]}.
-    task 는 (wo, task) 를 구분하는 값, seconds 를 모르는 기록과 time_scope 가 "model_activity" 가 아닌 기록은 빠진다.
-  - 수집기는 time_scope 를 남긴다: AGY · Codex = "model_activity", 위임 도구 결과 = "delegation_total" (C11~C13 · D08).
+  - kpi.py 는 설정 파일을 바꾸지 않는다.
+  - 표기: 토큰 · 호출 수는 구분자 없는 정수. (기본값 보정 제안 · p75_proposal · time_observations 는 KPI 전용이라 WO-H190 에서 제거.)
+  - 수집기는 time_scope 를 남긴다: AGY · Codex = "model_activity", 위임 도구 결과 = "delegation_total" (D08).
 D 수집기 (adapters/tools/collect_usage.py, Core 밖 · 소비 프로젝트에 배포, 지정한 파일만 읽는 오프라인 도구,
   자기 저장소의 harness 로 자기 저장소 reports/ 에 기록 — WO-H40):
   --agy-transcript <transcript.jsonl> | --codex-session <rollout.jsonl> | --delegation-job <위임 도구의 .jobs/<job> 폴더> 중 하나와
@@ -266,67 +260,17 @@ def main() -> int:
              and wo.get("예산 중단") == "1" and wo.get("실패 사례 (첫→마지막)") == "4→0", str(wo) or raw)
         case("C07 kpi.py 는 설정 파일을 바꾸지 않는다", (p / "config" / "gates.toml").read_text(encoding="utf-8") == cfg_before)
 
-        import kpi  # noqa: E402  (순수 함수만 쓴다)
-        def obs(n: int, censored: tuple[int, ...] = (), dup: bool = False) -> list[dict]:
-            o = [{"task": f"t{i}", "value": float(i + 1), "censored": i in censored} for i in range(n)]
-            return o + ([{"task": "t0", "value": 999.0, "censored": False}] if dup else [])
-        try:
-            res = [kpi.p75_proposal(obs(4)), kpi.p75_proposal([{"task": f"t{i}", "value": v, "censored": False}
-                                                               for i, v in enumerate([1.0, 2.0, 3.0, 4.0, 10.0])]),
-                   kpi.p75_proposal(obs(5, censored=(3, 4))), kpi.p75_proposal(obs(8, censored=(7,))),
-                   kpi.p75_proposal(obs(5, dup=True))]
-        except Exception as ex:  # 함수가 없을 때
-            res = [repr(ex)]
-        good = (len(res) == 5 and res[0].get("status") == "표본 부족" and res[1] == {"status": "제안", "value": 4.0, "n": 5}
-                and res[2].get("status") == "산정 불가" and res[2].get("value") is None
-                and res[3] == {"status": "제안", "value": 6.0, "n": 8} and res[4] == {"status": "제안", "value": 4.0, "n": 5})
-        case("C08 p75_proposal: 4개 부족 · [1,2,3,4,10]→4 · 상한 2/5 산정 불가 · 상한 1/8→6 · 작업 중복은 처음 것만", good, str(res))
-
-        evs = []
-        for i in range(5):  # 독립 작업 5개, 각 작업은 재시도 1회 더 (재시도는 관측에서 빠져야 한다)
-            evs.append(usage(f"w{i}a", task=f"T{i}", round=1, seconds=60.0 * (i + 1),
-                             started=f"2026-10-18T1{i}:00:00Z"))
-            evs.append(usage(f"w{i}b", task=f"T{i}", round=2, seconds=5.0, started=f"2026-10-18T1{i}:30:00Z"))
-        evs.append(usage("u1", wo="WO-U1", task="U1", tier=None, risk=None))
-        # WO-H35 (HD-43 §4, 결정 B): 보정 제안은 작업 전(prospective) 분류가 있는 WO 만 쓴다
-        evs.append({"kind": "wo_class", "wo": "WO-X1", "tier": "T2", "risk": "low", "reason": "견본",
-                    "basis": "prospective", "confirmed_by": "user"})
-        p2 = make_project(base, "c2")
-        write_events(p2, evs)
-        try:
-            groups = kpi.time_observations(evs)
-        except Exception as ex:
-            groups = repr(ex)
-        key_ok = isinstance(groups, dict) and len(groups) == 1
-        vals = sorted(o["value"] for o in next(iter(groups.values()))) if key_ok else []
-        case("C09 time_observations: 묶음 1개, 작업당 첫 요청만(재시도 제외), 티어 미상 제외",
-             key_ok and vals == [60.0, 120.0, 180.0, 240.0, 300.0], str(groups)[:160])
-        # WO-H34 판정 뒤 추가 (리드가 diff 에서 찾은 계약 안 결함): 모르는 시간은 0 이 아니다 · 작업 키는 (wo, task) ·
-        # 시간 범위가 다른 기록을 섞지 않는다 (p75 는 time_scope == "model_activity" 만)
-        def tasks_of(evlist: list[dict]) -> object:
-            try:
-                g = kpi.time_observations(evlist)
-            except Exception as ex:
-                return repr(ex)
-            return sorted((str(o["task"]), o["value"]) for obs_ in g.values() for o in obs_)
-        got = tasks_of([usage("n1", task="A", seconds=60.0), usage("n2", task="B", seconds=None)])
-        case("C11 시간을 모르는 기록은 관측에서 빠진다 (0 으로 바꾸지 않는다)",
-             isinstance(got, list) and len(got) == 1 and got[0][1] == 60.0, str(got))
-        got = tasks_of([usage("k1", wo="WO-A", task="T1", seconds=60.0), usage("k2", wo="WO-B", task="T1", seconds=90.0)])
-        case("C12 다른 WO 의 같은 이름 작업은 별개 관측 (p75 에서도 따로 센다)",
-             isinstance(got, list) and len(got) == 2 and len({t for t, _ in got}) == 2, str(got))
-        try:
-            same_name = kpi.p75_proposal([o for obs_ in kpi.time_observations(
-                [usage(f"q{i}", wo=f"WO-Q{i}", task="T1", seconds=float(i + 1)) for i in range(5)]).values() for o in obs_])
-        except Exception as ex:
-            same_name = repr(ex)
-        case("C12b 이름이 같은 다섯 WO 의 작업 → n = 5", isinstance(same_name, dict) and same_name.get("n") == 5, str(same_name))
-        got = tasks_of([usage("s1", task="A", seconds=60.0), usage("s2", task="B", seconds=500.0, time_scope="delegation_total")])
-        case("C13 time_scope 가 model_activity 가 아닌 기록은 시간 관측에서 빠진다",
-             isinstance(got, list) and len(got) == 1 and got[0][1] == 60.0, str(got))
-        _, raw = kpi_section(p2, "기본값 보정 제안 (적용은 사용자 확인)")
-        case("C10 제안 절: 묶음 · 제안 값 240 · 티어·위험도 미상 1건 제외 표시",
-             "240" in raw and "미상" in raw and "1" in raw.split("미상", 1)[1][:20], raw[:170])
+        # H243-K02: model_usage record with all metrics unknown(None) renders "미수집" (not 0)
+        p_unk = make_project(base, "h243_unk_usage")
+        write_events(p_unk, [usage("u0", tokens=None, model_calls=None, seconds=None)])
+        utbl, uraw = kpi_section(p_unk, "사용량 (역할 × 에이전트)")
+        uagy = next((t for t in utbl if t.get("에이전트") == "agy"), {})
+        wutbl, _ = kpi_section(p_unk, "작업 지시서별")
+        uwo = next((t for t in wutbl if t.get("WO") == "WO-X1"), {})
+        case("H243-K02 모든 사용량 수치가 None 인 기록 → '미수집' (0 부분 아님)",
+             all(uagy.get(col) == "미수집" for col in ("모델 내부 호출 수", "입력", "출력", "캐시", "모델 활동 시간(분)"))
+             and uwo.get("사용량") == "미수집",
+             f"uagy={uagy} uwo={uwo.get('사용량')!r} raw={uraw}")
 
         # ── D 수집기 ──
         # 공개본(비공개 도구 · dev/ 없음)에서는 수집기 실행 사례를 건너뛴다. 비공개 저장소에서 도구가 없으면 실패한다.

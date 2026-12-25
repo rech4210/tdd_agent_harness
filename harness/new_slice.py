@@ -1,6 +1,6 @@
 """슬라이스 초안 생성 도구 (WO-H46).
 
-슬라이스마다 리드가 설정 블록 · 배정 · 지시서 · 자동 승인 근거를 만들 수 있도록 초안을 제공한다.
+슬라이스마다 리드가 설정 블록 · 배정 · 지시서를 만들 수 있도록 초안을 제공한다.
 설정 파일은 사람 소유이므로 config/ 를 직접 수정하지 않는다.
 """
 
@@ -19,6 +19,7 @@ if str(HARNESS_DIR) not in sys.path:
 
 from adapter_loader import harness_settings, load_adapter
 from paths import ASSIGNMENTS, ROOT, SLICES
+import textio
 
 SLICE_ID_RE = r"([A-Za-z][A-Za-z0-9]*-[A-Za-z]*\d+[a-z]?|(?:S\d+|\d{2,})-[a-z0-9-]+)"
 
@@ -79,9 +80,10 @@ def format_slices_section(
     tests: list[str],
     risk: str,
     depends: list[str],
+    omit_mutation_config: bool = False,
 ) -> str:
     adapter = load_adapter()
-    mutation_config = adapter.mutation_config_draft(files, tests)
+    mutation_config = {} if omit_mutation_config else adapter.mutation_config_draft(files, tests)
 
     lines = [
         f"[slice.{slice_id}]",
@@ -143,6 +145,31 @@ def format_assignments_from_defaults(slice_id: str, defaults: dict) -> tuple[str
     return "\n".join(lines) + "\n", implementer
 
 
+WORK_ORDER_TEMPLATE = ROOT / "templates" / "work-order-implementer.md"
+TEMPLATE_COPY_MARKER = "아래부터 복사해서 쓴다."
+
+
+def _one_line(val: str) -> str:
+    return re.sub(r"[\r\n]+", " ", val).strip()
+
+
+def _replace_required(content: str, old: str, new: str, label: str) -> str:
+    if old not in content:
+        raise ValueError(f"작업 지시서 템플릿에서 필수 자리표시자를 찾을 수 없습니다: {label}")
+    return content.replace(old, new, 1)
+
+
+def _read_work_order_template() -> str:
+    if not WORK_ORDER_TEMPLATE.is_file():
+        raise FileNotFoundError(f"구현자 작업 지시서 템플릿이 없습니다: {WORK_ORDER_TEMPLATE}")
+    raw = WORK_ORDER_TEMPLATE.read_text(encoding="utf-8")
+    if TEMPLATE_COPY_MARKER not in raw:
+        raise ValueError(
+            f"구현자 작업 지시서 템플릿에 '{TEMPLATE_COPY_MARKER}' 구분선이 없습니다: {WORK_ORDER_TEMPLATE}"
+        )
+    return raw.split(TEMPLATE_COPY_MARKER, 1)[1].lstrip("\r\n")
+
+
 def format_work_order(
     slice_id: str,
     title: str,
@@ -150,52 +177,82 @@ def format_work_order(
     tests: list[str],
     implementer: str,
     base_tag: str,
+    user_quote: str = "",
+    decision_reason: str = "",
 ) -> str:
-    files_md = "\n".join(f"- `{f}`" for f in files)
-    tests_md = "\n".join(f"- `{t}`" for t in tests)
+    tpl = _read_work_order_template()
+    agent_val = _one_line(implementer) or "<에이전트>"
+    tests_inline = ", ".join(f"`{t}`" for t in tests)
+    read_rows = "\n".join(f"| `{t}` | **명세.** 읽기만 한다 |" for t in tests)
+    files_block = "\n".join(files)
+    user_quote_val = _one_line(user_quote) or '<사용자가 원한 목적 · 취향 원문 또는 "없음">'
+    decision_reason_val = _one_line(decision_reason) or "<이 방향을 고른 이유 한 줄 또는 결정 ID>"
 
-    content = f"""# {slice_id} {title} 구현
+    content = tpl
+    content = _replace_required(content, "# <슬라이스 ID> <슬라이스 이름> 구현", f"# {slice_id} {title} 구현", "제목")
+    content = _replace_required(content, "id: <슬라이스 ID>", f"id: {slice_id}", "id")
+    content = _replace_required(content, "agent: <에이전트 이름>", f"agent: {agent_val}", "agent")
+    content = _replace_required(
+        content,
+        "family: <실제 실행 계열>",
+        "# family: <실제 실행 계열>",
+        "family",
+    )
+    content = _replace_required(
+        content,
+        "job: <위임 job 이름>",
+        "# job: <위임 job 이름>",
+        "job",
+    )
+    content = _replace_required(content, "base: <기준 태그>", f"base: {base_tag}", "base")
+    content = _replace_required(content, "slice: <슬라이스 ID>", f"slice: {slice_id}", "slice")
+    content = _replace_required(
+        content,
+        "feedback: python harness/run_gates.py --feedback --role implementer --base <ID>-base --wo <ID>",
+        f"feedback: python harness/run_gates.py --feedback --role implementer --base {base_tag} --slice {slice_id} --wo {slice_id}",
+        "feedback",
+    )
+    content = _replace_required(content, "max_rounds: <N>", "max_rounds: 3", "max_rounds")
+    content = _replace_required(
+        content,
+        "`<테스트 파일 경로>`의 테스트가 전부 통과하는 제품 코드를 쓴다.",
+        f"{tests_inline}의 테스트가 전부 통과하는 제품 코드를 쓴다.",
+        "목표 테스트 경로",
+    )
+    content = _replace_required(
+        content,
+        '- **사용자가 한 말**: <사용자가 원한 목적 · 취향 원문 또는 "없음">',
+        f"- **사용자가 한 말**: {user_quote_val}",
+        "사용자가 한 말",
+    )
+    content = _replace_required(
+        content,
+        "- **결정한 이유 한 줄**: <이 방향을 고른 이유 한 줄 또는 결정 ID>",
+        f"- **결정한 이유 한 줄**: {decision_reason_val}",
+        "결정한 이유 한 줄",
+    )
 
-> 이 문서가 당신(구현자)과의 유일한 계약이다. 여기 적히지 않은 것은 하지 않는다.
-> 막히면 추측해서 진행하지 말고 규약대로 멈추고 보고한다.
+    old_read_rows = "\n".join([
+        "| `<테스트 파일 경로>` | **명세.** 읽기만 한다 |",
+        "| `<공통 픽스처 · 다른 테스트>` | 이미 구현된 부분의 명세. 읽기만 한다 |",
+        "| `<구조 규칙 테스트>` | 레이어 규칙. 읽기만 한다 |",
+        "| `<기존 소스 경로>` | 사용할 수 있다 |",
+    ])
+    content = _replace_required(content, old_read_rows, read_rows, "읽기 목록 표")
 
-```yaml
-id: {slice_id}
-role: implementer
-agent: {implementer}
-base: {base_tag}
-slice: {slice_id}
-shell: none
-feedback: python harness/run_gates.py --feedback --role implementer --base {base_tag} --wo {slice_id}
-max_rounds: 3
-```
+    old_write_block = "\n".join([
+        "<새 파일 경로>        (새 파일)",
+        "<기존 파일 경로>      (<무엇을 추가하나>. 기존 내용은 바꾸지 않는다)",
+    ])
+    content = _replace_required(content, old_write_block, files_block, "쓸 수 있는 파일 블록")
 
-## 0. 대화 규약
-- 작업 중 막히거나 명세가 모호하면 `QUESTION:` 줄을 남기고 기다린다.
-- 작업이 끝나면 `DONE` 줄을 남긴다.
-
-## 1. 목표
-테스트가 통과하는 제품 코드를 구현한다.
-
-## 2. 읽을 수 있는 파일
-{tests_md}
-- 이 문서: 계약
-
-## 3. 만들 파일 (쓸 수 있는 파일)
-{files_md}
-
-## 4. 완료 조건
-`python harness/run_gates.py --role implementer --base {base_tag} --slice {slice_id}`
-"""
-    return content
-
-
-def format_auto_approve_ref(slice_id: str, policy: str, risk: str) -> str:
-    if risk == "high":
-        return "자동 승인 범위 밖 (risk=high 슬라이스는 사람 H3 승인이 필요합니다)\n"
-    # 잡힌 수 · 후보 수는 실제 게으른 후보 실행 결과로 채운다. 숫자를 미리 넣지 않는다 (리드 보정, N10)
-    return (f"python harness/mark.py auto-approve {policy} --wo {slice_id} --gt pass --lazy-caught <잡힌 수>/<후보 수> "
-            "--residual-defects 0 --base-types unbounded,reject-preserve --by lead\n")
+    content = _replace_required(
+        content,
+        "python harness/run_gates.py --role implementer --base <기준 태그> --slice <슬라이스 ID> --cause implementer|test|harness",
+        f"python harness/run_gates.py --role implementer --base {base_tag} --slice {slice_id} --wo {slice_id} --cause implementer|test|harness",
+        "완료 조건 명령",
+    )
+    return content.rstrip() + "\n"
 
 
 def make_config_draft(slices_sec: str, assign_sec: str) -> str:
@@ -207,6 +264,7 @@ def make_config_draft(slices_sec: str, assign_sec: str) -> str:
 
 
 def main() -> int:
+    textio.configure_stdio()
     ap = argparse.ArgumentParser(description="슬라이스 초안 생성 도구")
     ap.add_argument("--slice", required=True, help="슬라이스 ID")
     ap.add_argument("--title", required=True, help="슬라이스 제목")
@@ -214,7 +272,9 @@ def main() -> int:
     ap.add_argument("--tests", required=True, help="테스트 파일 목록 (쉼표 구분)")
     ap.add_argument("--risk", required=True, help="위험도 (low|medium|high)")
     ap.add_argument("--depends", default="", help="의존 슬라이스 목록 (쉼표 구분)")
-    ap.add_argument("--policy", default="D-28", help="자동 승인 정책 ID (기본: D-28)")
+    ap.add_argument("--omit-mutation-config", action="store_true", help="변이 설정 절을 생략 (실행기가 files · override.G2 에서 자동 도출)")
+    ap.add_argument("--user-quote", default="", help="사용자가 한 말 (목적 · 취향 원문. 우회 사례 · 방어 기록 제외)")
+    ap.add_argument("--decision-reason", default="", help="결정한 이유 한 줄 (우회 사례 · 방어 기록 제외)")
     ap.add_argument("--write", action="store_true", help="초안 파일 생성")
     args = ap.parse_args()
 
@@ -258,17 +318,12 @@ def main() -> int:
         print("오류: --tests 가 비어 있습니다", file=sys.stderr)
         return 2
 
-    if not re.fullmatch(r"D-\d+", args.policy):
-        print(f"오류: --policy 형식이 올바르지 않습니다: {args.policy} (예: D-28)", file=sys.stderr)
-        return 2
-
     # --write 시 대상 파일 중복 검사 (덮어쓰기 금지)
     wo_path = ROOT / "work_orders" / f"{args.slice}.md"
     cfg_draft_path = ROOT / "reports" / f"{args.slice}-config-draft.toml"
-    auto_ref_path = ROOT / "reports" / f"{args.slice}-h3-auto-ref.md"
 
     if args.write:
-        if wo_path.exists() or cfg_draft_path.exists() or auto_ref_path.exists():
+        if wo_path.exists() or cfg_draft_path.exists():
             print("오류: 대상 파일이 이미 존재합니다 (덮어쓰기 금지)", file=sys.stderr)
             return 2
 
@@ -280,6 +335,7 @@ def main() -> int:
         tests=tests_list,
         risk=args.risk,
         depends=depends_list,
+        omit_mutation_config=bool(args.omit_mutation_config),
     )
 
     state_file = ROOT / "config" / "role-state.json"
@@ -298,7 +354,7 @@ def main() -> int:
             print(f"오류: 역할 상태 파일 읽기 실패: {err}", file=sys.stderr)
             return 2
     else:
-        sys.stderr.write("경고: 활성 역할 상태(config/role-state.json)가 없습니다. 기존 슬라이스 배정을 사용합니다.\n")
+        sys.stderr.write("안내: 활성 역할 상태(config/role-state.json)가 아직 없어 기존 슬라이스 배정을 참고합니다 (roles.py --preset 으로 활성화 가능).\n")
         asg_data: dict = {}
         if ASSIGNMENTS.is_file():
             try:
@@ -313,26 +369,25 @@ def main() -> int:
     compact = args.slice.lower().replace("-", "")
     base_tag = pattern.format(compact=compact, wo=args.slice)
 
-    wo_sec = format_work_order(
-        slice_id=args.slice,
-        title=args.title,
-        files=files_list,
-        tests=tests_list,
-        implementer=implementer,
-        base_tag=base_tag,
-    )
-
-    ref_sec = format_auto_approve_ref(
-        slice_id=args.slice,
-        policy=args.policy,
-        risk=args.risk,
-    )
+    try:
+        wo_sec = format_work_order(
+            slice_id=args.slice,
+            title=args.title,
+            files=files_list,
+            tests=tests_list,
+            implementer=implementer,
+            base_tag=base_tag,
+            user_quote=args.user_quote,
+            decision_reason=args.decision_reason,
+        )
+    except (FileNotFoundError, ValueError) as err:
+        print(f"오류: {err}", file=sys.stderr)
+        return 2
 
     stdout_text = (
         f"### config/slices.toml\n{slices_sec}\n"
         f"### config/assignments.toml\n{assign_sec}\n"
         f"### work_orders/{args.slice}.md\n{wo_sec}\n"
-        f"### 자동 승인 참조\n{ref_sec}"
     )
     sys.stdout.write(stdout_text)
 
@@ -341,11 +396,9 @@ def main() -> int:
 
         wo_path.parent.mkdir(parents=True, exist_ok=True)
         cfg_draft_path.parent.mkdir(parents=True, exist_ok=True)
-        auto_ref_path.parent.mkdir(parents=True, exist_ok=True)
 
         wo_path.write_text(wo_sec.strip() + "\n", encoding="utf-8", newline="\n")
         cfg_draft_path.write_text(draft_toml, encoding="utf-8", newline="\n")
-        auto_ref_path.write_text(ref_sec.strip() + "\n", encoding="utf-8", newline="\n")
 
     return 0
 

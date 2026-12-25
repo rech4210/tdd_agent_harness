@@ -8,24 +8,9 @@ schema = 1
 [profiles.consumer]
 include = [
   "src/**", "tests/**", "work_orders/**",
-  "harness/selftest/check_workspace_cases.py",
 ]
 exclude = [
-  "tests/heldout/**", "dev/redteam/**", "dev/review/**", "reports/**",
+  "tests/heldout/**", "reports/**",
   ".jobs/**", "config/test_lock.json",
 ]
-required = ["harness/selftest/check_workspace_cases.py"]
-
-# Harness development requires selected Core references; withheld histories stay out.
-# workspace.py may not exist in the initial base; implementation creates it.
-[profiles.harness_dev]
-include = [
-  "harness/workspace.py", "harness/paths.py", "harness/new_project.py",
-  "harness/upgrade.py", "harness/selftest/check_workspace_cases.py",
-  "docs/isolated-delegation.md", "HARNESS_STATUS.md",
-]
-exclude = [
-  "dev/redteam/**", "dev/review/**", "reports/**", ".jobs/**",
-  "config/test_lock.json",
-]
-required = ["harness/selftest/check_workspace_cases.py", "docs/isolated-delegation.md"]
+required = []

@@ -19,3 +19,14 @@ test_author = "claude"
 implementer = "agy"
 adversary = "codex"
 mutation_auditor = "codex"
+
+[docs]
+doc_auditor = "agy"
+
+[fallback]
+spec_author = ["agy", "codex"]
+test_author = ["agy", "codex"]
+implementer = ["claude", "codex"]
+adversary = ["claude"]
+mutation_auditor = ["agy"]
+doc_auditor = ["codex"]

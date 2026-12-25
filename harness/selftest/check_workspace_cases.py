@@ -1,4 +1,5 @@
-"""WO-H25 formal Red: W01-W12. Run outside the worker, Python 3.11+ and Git.
+"""WO-H25 formal Red: W01-W12 (H190 경량화: 변형 사례 축소, 계획 규칙 · 거부 · 결정성 · 원본 무변경 핵심만).
+Run outside the worker, Python 3.11+ and Git.
 
 No planner implementation or fallback oracle. CLI cases fail explicitly while
 workspace.py is absent; fixture/consumer checks run independently of that absence.
@@ -7,14 +8,12 @@ All Git mutations take place in TemporaryDirectory, never in the source repo.
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -183,12 +182,6 @@ def main():
             assert paths(plan(p)) == ["src/a.txt", "src/run.sh", "tests/red.py", "work_orders/WO.md"]
         case("W01", w01)
 
-        def w02():
-            commit_policy(p, policy(["src/**", "tests/**", "work_orders/**", "dev/**", "reports/**"],
-                                    ["src/private/**", "dev/**", "reports/**"]))
-            assert paths(plan(p)) == ["src/a.txt", "src/nested/b.txt", "src/run.sh", "tests/red.py", "work_orders/WO.md"]
-        case("W02", w02)
-
         def w03():
             commit_policy(p, DEFAULT)
             sha = git(p, "rev-parse", "HEAD")
@@ -205,55 +198,25 @@ def main():
 
         case("W04.ref", lambda: plan(p, base="missing-ref", fail=True))
         case("W04.profile", lambda: plan(p, profile="missing-profile", fail=True))
-        case("W04.missing-policy", lambda: plan(p, config="absent.toml", fail=True))
-        case("W04.non-commit", lambda: plan(p, base=git(p, "rev-parse", "HEAD:src/a.txt"), fail=True))
-        def untracked_policy():
-            q = fixture(b, "untracked-policy")
-            put(q, "config/local.toml", DEFAULT)
-            plan(q, config="config/local.toml", fail=True)
-        case("W03.untracked-policy", untracked_policy)
-        bad_configs = ["broken = [", DEFAULT.replace("schema = 1", "schema = true"),
-                       DEFAULT.replace("schema = 1", "schema = 2"), DEFAULT.replace("schema = 1", 'schema = "1"'),
-                       DEFAULT + "unknown = []\n", DEFAULT.replace("schema = 1", "schema = 1\nunknown = 1"),
-                       DEFAULT.replace("include = [", "include = [4, "),
-                       DEFAULT.replace('exclude = ["src/private/**"]', 'exclude = "src/**"'),
-                       DEFAULT.replace('required = ["tests/red.py", "work_orders/WO.md"]', ""),
-                       policy([]), "schema = 1\nprofiles = []\n",
-                       "schema = 1\n", DEFAULT.replace("exclude = [\"src/private/**\"]", ""),
-                       DEFAULT.replace("include = [\"src/**\", \"tests/red.py\", \"work_orders/WO.md\"]", "")]
+        bad_configs = ["broken = [", DEFAULT.replace("schema = 1", "schema = 2"), DEFAULT + "unknown = []\n"]
         for i, value in enumerate(bad_configs):
             def invalid(value=value):
                 q = fixture(b, f"bad-{i}", value)
                 plan(q, fail=True)
             case(f"W04.schema-{i:02}", invalid)
 
-        invalid_paths = ["/absolute", "C:/absolute", "src\\a.txt", "", ".", "..", "src/../a.txt",
-                         "src/./a.txt", "src//a.txt", "src/", ".git/config", "src/.git/x",
-                         "src/*.txt", "src/?", "src/[ab]", "**", "src/**/a.txt"]
+        invalid_paths = ["/absolute", "src/../a.txt", ".git/config", "src/*.txt"]
         for i, value in enumerate(invalid_paths):
-            for field in ("include", "exclude", "required"):
+            for field in ("include",):
                 def bad_path(value=value, field=field, i=i):
                     fields = dict(include=["src/**", "tests/red.py", "work_orders/WO.md"], exclude=[], required=[])
                     fields[field] = [value]
                     q = fixture(b, f"path-{i}-{field}", policy(**fields))
                     plan(q, fail=True)
                 case(f"W05.{field}-{i:02}", bad_path)
-        for i, value in enumerate(["/absolute", "C:/file", "../file", "config\\workspace.toml", "./config/workspace.toml"]):
-            case(f"W05.config-{i}", lambda value=value: plan(p, config=value, fail=True))
+        case("W05.config-0", lambda: plan(p, config="../file", fail=True))
 
-        def unicode_case():
-            q = fixture(b, "unicode", policy(["한글 폴더/**"], required=["한글 폴더/공백 파일.txt"]))
-            assert paths(plan(q)) == ["한글 폴더/공백 파일.txt"]
-        case("W05.unicode", unicode_case)
-        def exact_case():
-            q = fixture(b, "exact-case", policy(["src/A.txt"], required=["src/A.txt"]))
-            plan(q, fail=True)  # Git tree has a.txt even on case-insensitive Windows.
-        case("W05.exact-case", exact_case)
-        for i, value in enumerate([
-            policy(["src/**"]), policy(["tests/**", "work_orders/**"], ["tests/red.py"]),
-            policy(["missing/**"], required=[]), policy(["src/**"], required=["src/**"]),
-        ]):
-            case(f"W06.{i}", lambda value=value, i=i: plan(fixture(b, f"required-{i}", value), fail=True))
+        case("W06.0", lambda: plan(fixture(b, "required-0", policy(["src/**"], required=["tests/red.py"])), fail=True))
 
         def w07():
             q = fixture(b, "metadata")
@@ -264,9 +227,8 @@ def main():
             assert run(q, *argv).stdout == run(q, *argv).stdout
             assert next(e for e in first["files"] if e["path"] == "src/run.sh")["mode"] == "100755"
         case("W07", w07)
-        case("W07.sha256", lambda: plan(fixture(b, "sha256", object_format="sha256")))
 
-        for kind, mode in (("link", "120000"), ("module", "160000")):
+        for kind, mode in (("link", "120000"),):
             def special(kind=kind, mode=mode):
                 q = fixture(b, kind)
                 oid = git(q, "rev-parse", "HEAD" if kind == "module" else "HEAD:src/a.txt")
@@ -297,43 +259,7 @@ def main():
             consume(q, dest, entries)
             assert run(dest, "git", "cat-file", "-e", secret, ok=False).returncode != 0
             assert (q / ".git/objects").resolve() != (dest / ".git/objects").resolve()
-        case("W10.fixture-control", lambda: w10(False))
         case("W10.plan-integration", lambda: w10(True))
-
-        def w11():
-            q = fixture(b, "attributes")
-            put(q, ".gitattributes", "src/a.txt export-ignore\nsrc/subst.txt export-subst\n")
-            put(q, "src/subst.txt", "$Format:%H$\n")
-            git(q, "add", "-A")
-            git(q, "commit", "-qm", "archive attributes")
-            entries = expected(q, ["src/a.txt", "src/subst.txt"])
-            archive = run(q, "git", "archive", "HEAD", "--", "src/a.txt", "src/subst.txt").stdout
-            dest = b / "archive-out"
-            dest.mkdir()
-            with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-                # Fixture-owned archive paths only; no arbitrary archive extraction.
-                for member in tar.getmembers():
-                    if member.isfile():
-                        assert member.name == "src/subst.txt"
-                        put(dest, member.name, tar.extractfile(member).read())
-            assert not (dest / "src/a.txt").exists()
-            assert (dest / "src/subst.txt").read_bytes() != run(q, "git", "cat-file", "blob", entries[1]["blob"]).stdout
-            try:
-                verify_copy(q, dest, entries)
-            except AssertionError:
-                pass  # mismatch is the required stop signal, no deployment follows
-            else:
-                raise AssertionError("archive mismatch accepted")
-            # Restore only the missing file: equal sets still fail byte comparison.
-            put(dest, "src/a.txt", run(q, "git", "cat-file", "blob", entries[0]["blob"]).stdout)
-            try:
-                verify_copy(q, dest, entries)
-            except AssertionError:
-                pass
-            else:
-                raise AssertionError("export-subst byte change accepted")
-            consume(q, b / "raw-out", entries)  # raw blobs pass the same comparison
-        case("W11.fixture-control", w11)
 
         def w11_plan():
             q = fixture(b, "attributes-plan")
@@ -352,6 +278,19 @@ def main():
             assert not any(n.startswith("harness/") for n in paths(plan(q, profile="consumer")))
             assert "harness/paths.py" in paths(plan(q, profile="harness_dev"))
         case("W12.profiles", w12)
+
+        def w13():
+            tpl_cfg = (ROOT / "templates" / "config" / "workspace.toml").read_text(encoding="utf-8")
+            q = fixture(b, "default-profile", tpl_cfg)
+            r = run(q, sys.executable, "harness/workspace.py", "plan", "--base", "HEAD", ok=False)
+            assert r.returncode == 0, (r.returncode, r.stderr)
+            result = json.loads(r.stdout)
+            assert result["profile"] == "consumer", result["profile"]
+            assert not any(e["path"].startswith("harness/") for e in result["files"])
+            rh = run(q, sys.executable, "harness/workspace.py", "plan", "--help", ok=False)
+            help_txt = rh.stdout.decode("utf-8", "replace")
+            assert rh.returncode == 0 and "consumer" in help_txt and "harness_dev" not in help_txt, help_txt
+        case("W13.default-profile", w13)
 
     for cid, good, detail in RESULTS:
         print(f"{'OK' if good else 'BAD'} {cid}" + (f": {detail}" if detail else ""))

@@ -1,7 +1,13 @@
-"""Export 대상 selftest의 제외 경로 참조 사전 검사 (WO-H96).
+"""Export 대상 selftest의 제외 경로 참조 사전 검사 (WO-H96, WO-H121).
 
-정적 휴리스틱: 문자열 경로와 / 조합, 제외된 check 모듈 이름을 본다.
-fixture 데이터와 실제 접근을 완전히 구분하지 못하며 실행 검증을 대신하지 않는다.
+정본 계약 명세: dev/SPEC-h121-h1-export-contract.md
+검증 조항:
+- C-EXP-07: Selftest 비공개 경로 참조 가드 (Export Refs Guard)
+- C-EXP-02: 허용 목록 기반 파일 포함 (Allowlist Inclusion)
+
+정적 휴리스틱 한계:
+- 문자열 경로 상수, BinOp(/, +) 결합 노드, _guard() 함수(존재 확인 및 skip 호출) 및 가드 헬퍼/모듈 if/main 가드를 정적 분석한다.
+- fixture 데이터 및 문자열 리터럴과의 완전한 구분이 어렵고, 실제 런타임 제어 흐름(control flow) 검증을 대신하지 않는다.
 """
 from __future__ import annotations
 

@@ -5,7 +5,8 @@
 
 from __future__ import annotations
 
-import json
+import os
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -17,6 +18,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from evidence import check_dirty
+import textio
 
 MARKER = "# harness-pre-push-hook"
 ZERO_SHA = "0" * 40
@@ -61,12 +63,14 @@ def install_hook() -> int:
             print("다른 훅이 이미 존재하여 덮어쓰지 않습니다.", file=sys.stderr)
             return 1
 
-    py_exe = Path(sys.executable).resolve().as_posix()
+    # 링크를 풀지 않는다. macOS · Linux 가상환경의 실행 파일은 시스템 것을 가리키는 링크라 풀면 가상환경 밖이 된다
+    py_exe = Path(os.path.abspath(sys.executable)).as_posix()
+    py_exe_q = shlex.quote(py_exe)
     hook_content = (
         "#!/bin/sh\n"
         f"{MARKER}\n"
         'cd "$(git rev-parse --show-toplevel)" || exit 1\n'
-        f'exec "{py_exe}" "harness/prepush.py" "$@"\n'
+        f'exec {py_exe_q} "harness/prepush.py" "$@"\n'
     )
     hook_file.parent.mkdir(parents=True, exist_ok=True)
     hook_file.write_text(hook_content, encoding="utf-8", newline="\n")
@@ -76,37 +80,6 @@ def install_hook() -> int:
         pass
     print(f"pre-push 훅 설치 완료: {hook_file.as_posix()}")
     return 0
-
-
-def _reusable(report: object, local_sha: str, base_sha: str, role: str) -> bool:
-    """reports/gate_report.json 이 대상 push 의 유효한 통과 증거인지 엄격하게 검증한다."""
-    if not isinstance(report, dict):
-        return False
-    if report.get("passed") is not True:
-        return False
-    rep_role = report.get("role")
-    if not isinstance(rep_role, str) or rep_role != role:  # 정확히 같아야 한다 (공백 정규화 없음, WO-H77 리드 보정 B04)
-        return False
-    ev = report.get("evidence")
-    if not isinstance(ev, dict):
-        return False
-    schema = ev.get("schema")
-    if type(schema) is not int or schema != 1:
-        return False
-    if ev.get("target_sha") != local_sha:
-        return False
-    if ev.get("base_sha") != base_sha:
-        return False
-    if ev.get("scope") != "full":
-        return False
-    if ev.get("dirty") is not False:
-        return False
-    exit_code = ev.get("exit_code")
-    if type(exit_code) is not int or exit_code != 0:
-        return False
-    if ev.get("verdict") != "ALL PASS":
-        return False
-    return True
 
 
 def run_hook() -> int:
@@ -152,11 +125,6 @@ def run_hook() -> int:
         print("[enforcement] 에 role 설정이 없습니다 (기본 역할 없음).", file=sys.stderr)
         return 1
     role = role.strip()
-
-    reuse = enforce.get("reuse_evidence", False)
-    if type(reuse) is not bool:
-        print("[enforcement] reuse_evidence 는 true/false 여야 합니다.", file=sys.stderr)
-        return 1
 
     # 1. 거부 사유 검사: 하나라도 있으면 게이트를 돌리지 않는다
     # (1) 삭제 검사: local_sha 가 zero object ID
@@ -204,22 +172,9 @@ def run_hook() -> int:
                 print(f"원격 커밋 {remote_sha} 이 로컬에 없습니다 (먼저 fetch).")
                 return 1
 
-    # 2. 모든 검사를 통과한 경우 게이트 실행 또는 증거 재사용
-    initial_report: object = None
-    if reuse:
-        report_path = ROOT / "reports" / "gate_report.json"
-        try:
-            if report_path.is_file():
-                # BOM 은 evidence.py check 와 같게 거부한다 (utf-8 엄격 디코드 → BOM 이면 파싱 실패, 리드 보정 B09)
-                initial_report = json.loads(report_path.read_bytes().decode("utf-8"))
-        except Exception:
-            initial_report = None
-
+    # 2. 모든 검사를 통과하면 보호 줄마다 게이트를 새로 실행한다 (증거 재사용 없음, WO-H190)
     for local_ref, local_sha, remote_ref, remote_sha in protected_lines:
         base_sha = local_sha if _is_zero_sha(remote_sha) else remote_sha
-        if reuse and _reusable(initial_report, local_sha, base_sha, role):
-            print(f"재사용: 대상 {local_sha} · 기준 {base_sha} (reports/gate_report.json)")
-            continue
         cmd = [sys.executable, str(ROOT / "harness" / "run_gates.py"), "--role", role, "--base", base_sha]
         run_res = subprocess.run(cmd, cwd=ROOT)
         if run_res.returncode != 0:
@@ -229,6 +184,7 @@ def run_hook() -> int:
 
 
 def main() -> int:
+    textio.configure_stdio()
     if "--install" in sys.argv:
         return install_hook()
     return run_hook()

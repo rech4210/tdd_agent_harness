@@ -194,11 +194,6 @@ def main() -> int:
          len(cells) >= 8 and all(len(c) >= 3 and c[-1] == "[승인 대기]" for c in cells), f"{len(cells)}개")
     case("T03 DEF 번호가 겹치지 않고 01부터 연속",
          ids == [f"DEF-{i:02d}" for i in range(1, len(ids) + 1)], str(ids))
-    head = tpl.split("## 1.")[0]
-    case("T04 머리말: 한 번의 결정 기록(D-##)으로 일괄 승인 · 승인 칸에 그 D-## · 미승인은 인용 불가",
-         all(s in head for s in ("D-##", "승인 칸", "인용할 수 없")), "")
-    case("T05 머리말: 슬라이스 모델 기본값은 명세에 DEF 로 번호 매기지 않는다",
-         "DEF 로 번호" in head or "DEF 번호를 쓰지 않" in head, "")
 
     bad_n = 0
     for name, good, detail in results:

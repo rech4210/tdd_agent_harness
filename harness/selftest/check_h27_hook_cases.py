@@ -37,7 +37,7 @@ def fixture(base, name, object_format="sha1", protected="refs/heads/main", passi
     (p / "config").mkdir()
     (p / "config/gates.toml").write_text(
         '[harness]\nadapter = "python"\n[enforcement]\n'
-        f'protected_refs = [{json.dumps(protected, ensure_ascii=False)}]\nrole = "implementer"\n'
+        f'protected_refs = {json.dumps([protected] if isinstance(protected, str) else protected, ensure_ascii=False)}\nrole = "implementer"\n'
         '[[gate]]\nid = "G2"\nname = "fixture"\n'
         f'cmd = ["python", "-c", "raise SystemExit({0 if passing else 1})"]\n', encoding="utf-8")
     (p / "src.txt").write_text("a\n", encoding="utf-8")
@@ -75,6 +75,36 @@ def main():
         r = hook(p, "0" * len(new), old, local_ref="(delete)")
         msg = (r.stdout + r.stderr).decode("utf-8", "replace")
         results.append(("S-delete", r.returncode == 1 and "보호 ref 삭제" in msg and not rep.exists(), {"exit": r.returncode, "reason": msg.strip()}))
+        # WO-H190: 증거 재사용 제거 — 같은 커밋의 통과 보고서가 있어도 게이트를 새로 돌린다 · 둘째 보호 줄이 삭제면 게이트 전에 전체 거부
+        p, old, new = fixture(base, "no-reuse", passing=False)
+        rep = p / "reports/gate_report.json"
+        rep.parent.mkdir(exist_ok=True)
+        rep.write_text(json.dumps({"passed": True, "role": "implementer", "evidence": {
+            "schema": 1, "target_sha": new, "base_sha": old, "scope": "full", "dirty": False, "exit_code": 0,
+            "verdict": "ALL PASS"}}), encoding="utf-8")
+        r = hook(p, new, old)
+        good = r.returncode == 1 and json.loads(rep.read_text(encoding="utf-8"))["passed"] is False
+        results.append(("N-no-reuse", good, {"exit": r.returncode}))
+        p, old, new = fixture(base, "multi-line", passing=True)
+        data = (f"refs/heads/main {new} refs/heads/main {old}\n" + f"(delete) {'0' * len(new)} refs/heads/main {old}\n").encode("utf-8")
+        r = run(p, sys.executable, "harness/prepush.py", "origin", "local-fixture", data=data)
+        results.append(("N-multi-delete", r.returncode == 1 and not (p / "reports/gate_report.json").exists(), {"exit": r.returncode}))
+        data = (f"refs/heads/main {new} refs/heads/main {old}\n" + f"refs/heads/main {old} refs/heads/main {old}\n").encode("utf-8")
+        r = run(p, sys.executable, "harness/prepush.py", "origin", "local-fixture", data=data)
+        results.append(("N-multi-head-mismatch", r.returncode == 1 and not (p / "reports/gate_report.json").exists(), {"exit": r.returncode}))
+        data = (f"refs/heads/main {new} refs/heads/main {old}\n" + f"refs/heads/main {new} refs/heads/main {'1' * len(new)}\n").encode("utf-8")
+        r = run(p, sys.executable, "harness/prepush.py", "origin", "local-fixture", data=data)
+        results.append(("N-multi-missing-remote", r.returncode == 1 and not (p / "reports/gate_report.json").exists(), {"exit": r.returncode}))
+        # 서로 다른 보호 ref 두 줄: 각 줄의 원격 기준을 따로 확인 · 둘째 줄(release) 기준이 없으면 게이트 전에 전체 거부
+        p, old, new = fixture(base, "two-protected", protected=["refs/heads/main", "refs/heads/release"], passing=True)
+        git(p, "branch", "release", old)
+        data = (f"refs/heads/main {new} refs/heads/main {old}\n" + f"refs/heads/release {new} refs/heads/release {old}\n").encode("utf-8")
+        r = run(p, sys.executable, "harness/prepush.py", "origin", "local-fixture", data=data)
+        results.append(("N-two-refs-ok", r.returncode == 0 and (p / "reports/gate_report.json").exists(), {"exit": r.returncode}))
+        (p / "reports/gate_report.json").unlink(missing_ok=True)
+        data = (f"refs/heads/main {new} refs/heads/main {old}\n" + f"refs/heads/release {new} refs/heads/release {'1' * len(new)}\n").encode("utf-8")
+        r = run(p, sys.executable, "harness/prepush.py", "origin", "local-fixture", data=data)
+        results.append(("N-two-refs-second-bad", r.returncode == 1 and not (p / "reports/gate_report.json").exists(), {"exit": r.returncode}))
         for label, ref in (("R-wide-space", "refs/heads/기\u3000능"), ("R-unicode-line", "refs/heads/기\u2028능")):
             p, old, new = fixture(base, label, protected=ref, passing=False)
             git(p, "check-ref-format", ref)

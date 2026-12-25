@@ -1,9 +1,8 @@
 """WO-H77 B: '테스트 승인 대기 (H3, 자동)' 표가 실제 H3 근거(사람 대기 · 유효 자동 승인)를 쓰는지 검사한다.
 
 기존 approvals() 는 마지막 test_author gate_run → test_lock 간격만 계산하고 H3 이벤트를 보지 않았다.
-승인 근거 판정은 step.py 와 같은 규칙(사람 H3 끝 또는 유효 auto_approval, high 위험도 auto 무효)을 쓴다.
+승인 근거는 사람 H3 끝이다. 자동 승인은 제거됐고(WO-H190), 과거 원장의 auto_approval 이벤트는 '과거 자동 승인 기록'으로만 표시한다(죽지 않는다).
 짝짓기: 각 승인 근거는 그 뒤 첫 test_lock 하나와만 짝짓는다. 근거가 없는 잠금은 '기록 없음'(0 아님).
-'자동 승인 적용 현황' 절의 마지막 결정 규칙(check_h61 A07)은 바꾸지 않는다.
 """
 from __future__ import annotations
 
@@ -108,8 +107,8 @@ def main() -> int:
                 lock("2026-10-26T11:12:00Z")])
         rc, rs = approval_rows(p)
         r = at(rs, "2026-10-26T11:12:00Z")
-        case("K77-02 유효 자동 승인: 승인 근거 '자동' · H3 사람 대기 '기록 없음'(0 아님)",
-             rc == 0 and r.get("WO") == "WO-B" and r.get("승인 근거") == "자동"
+        case("K77-02 과거 원장의 auto_approval(제거된 기능): 죽지 않고 승인 근거 '과거 자동 승인 기록' · H3 사람 대기 '기록 없음'(0 아님)",
+             rc == 0 and r.get("WO") == "WO-B" and r.get("승인 근거") == "과거 자동 승인 기록"
              and r.get("H3 사람 대기(분)") == "기록 없음", f"rc={rc} {rs}")
 
         p = make_project(base, "none")
@@ -128,14 +127,6 @@ def main() -> int:
         case("K77-04 다른 WO 작성 실행이 끼어도 승인 WO(WO-D)의 작성 실행과 짝: 작성 완료 → 잠금 31.0 (11.0 아님)",
              rc == 0 and r.get("WO") == "WO-D" and r.get("작성 완료 → 잠금(분)") == "31.0", f"rc={rc} {rs}")
 
-        p = make_project(base, "high")
-        put(p, [cls("WO-F", "high"), author("2026-10-26T14:00:00Z", "WO-F"), auto("2026-10-26T14:05:00Z", "WO-F"),
-                lock("2026-10-26T14:06:00Z")])
-        rc, rs = approval_rows(p)
-        r = at(rs, "2026-10-26T14:06:00Z")
-        case("K77-05 high 위험도 auto 만 있음 → '자동' 아님 · 승인 근거 '기록 없음'",
-             rc == 0 and r.get("승인 근거") == "기록 없음", f"rc={rc} {rs}")
-
         p = make_project(base, "relock")
         put(p, [cls("WO-G", "low"), author("2026-10-26T15:00:00Z", "WO-G"), ws("2026-10-26T15:01:00Z", "WO-G"),
                 we("2026-10-26T15:11:00Z", "WO-G"), lock("2026-10-26T15:12:00Z"),
@@ -144,63 +135,6 @@ def main() -> int:
         r1, r2 = at(rs, "2026-10-26T15:12:00Z"), at(rs, "2026-10-26T15:40:00Z")
         case("K77-06 한 승인 근거는 첫 잠금과만 짝: 재잠금은 승인 근거 '기록 없음'",
              rc == 0 and r1.get("승인 근거") == "사람" and r2.get("승인 근거") == "기록 없음", f"rc={rc} {rs}")
-
-        p = make_project(base, "both-order")
-        put(p, [cls("WO-H", "low"), author("2026-10-26T16:00:00Z", "WO-H"), auto("2026-10-26T16:01:00Z", "WO-H"),
-                ws("2026-10-26T16:02:00Z", "WO-H"), we("2026-10-26T16:12:00Z", "WO-H"), lock("2026-10-26T16:13:00Z")])
-        rc, rs = approval_rows(p)
-        r = at(rs, "2026-10-26T16:13:00Z")
-        case("K77-07a 자동 → 사람 H3: 마지막 근거 '사람' · 사람 대기 10.0 · 잠금은 한 행 (검토 필수-1)",
-             rc == 0 and len(rs) == 1 and r.get("승인 근거") == "사람" and r.get("H3 사람 대기(분)") == "10.0"
-             and r.get("WO") == "WO-H", f"rc={rc} {rs}")
-
-        p = make_project(base, "both-order-rev")
-        put(p, [cls("WO-H", "low"), author("2026-10-26T16:00:00Z", "WO-H"), ws("2026-10-26T16:02:00Z", "WO-H"),
-                we("2026-10-26T16:12:00Z", "WO-H"), auto("2026-10-26T16:12:30Z", "WO-H"), lock("2026-10-26T16:13:00Z")])
-        rc, rs = approval_rows(p)
-        r = at(rs, "2026-10-26T16:13:00Z")
-        case("K77-07b 사람 H3 → 자동: 마지막 근거 '자동' · 사람 대기 10.0 은 그대로 표시 (검토 필수-1)",
-             rc == 0 and len(rs) == 1 and r.get("승인 근거") == "자동" and r.get("H3 사람 대기(분)") == "10.0",
-             f"rc={rc} {rs}")
-
-        p = make_project(base, "relock-new")
-        put(p, [cls("WO-I", "low"), author("2026-10-26T17:00:00Z", "WO-I"), ws("2026-10-26T17:01:00Z", "WO-I"),
-                we("2026-10-26T17:11:00Z", "WO-I"), lock("2026-10-26T17:12:00Z"),
-                author("2026-10-26T17:20:00Z", "WO-I"), auto("2026-10-26T17:25:00Z", "WO-I"), lock("2026-10-26T17:30:00Z")])
-        rc, rs = approval_rows(p)
-        r1, r2 = at(rs, "2026-10-26T17:12:00Z"), at(rs, "2026-10-26T17:30:00Z")
-        case("K77-08 잠금 사이 새 근거는 두 번째 잠금과만: 1차 '사람' · 2차 '자동' · 2차 작성 완료 → 잠금 10.0 (검토 필수-2)",
-             rc == 0 and r1.get("승인 근거") == "사람" and r2.get("승인 근거") == "자동"
-             and r2.get("작성 완료 → 잠금(분)") == "10.0" and r2.get("H3 사람 대기(분)") == "기록 없음", f"rc={rc} {rs}")
-
-        p = make_project(base, "multi-wo")
-        put(p, [cls("WO-J", "low"), cls("WO-K", "low"), author("2026-10-26T18:00:00Z", "WO-J"),
-                author("2026-10-26T18:10:00Z", "WO-K"), ws("2026-10-26T18:11:00Z", "WO-J"), we("2026-10-26T18:15:00Z", "WO-J"),
-                auto("2026-10-26T18:20:00Z", "WO-K"), lock("2026-10-26T18:30:00Z")])
-        rc, rs = approval_rows(p)
-        r = at(rs, "2026-10-26T18:30:00Z")
-        case("K77-09 한 잠금 구간에 여러 WO 근거 → 마지막 근거의 WO(WO-K) · '자동' · WO-K 작성 실행 기준 20.0 (검토 필수-3)",
-             rc == 0 and r.get("WO") == "WO-K" and r.get("승인 근거") == "자동"
-             and r.get("작성 완료 → 잠금(분)") == "20.0", f"rc={rc} {rs}")
-
-        p = make_project(base, "wait-pair")
-        put(p, [cls("WO-L", "low"), author("2026-10-26T19:00:00Z", "WO-L"), ws("2026-10-26T19:00:00Z", "WO-L"),
-                ws("2026-10-26T19:05:00Z", "WO-M"), we("2026-10-26T19:20:00Z", "WO-L"), lock("2026-10-26T19:21:00Z")])
-        rc, rs = approval_rows(p)
-        r = at(rs, "2026-10-26T19:21:00Z")
-        case("K77-10 H3 사람 대기는 같은 WO 의 시작 · 끝만 짝: 20.0 (다른 WO 시작 무시, 검토 선택-1)",
-             rc == 0 and r.get("WO") == "WO-L" and r.get("H3 사람 대기(분)") == "20.0", f"rc={rc} {rs}")
-
-        p = make_project(base, "invalid-auto-human")
-        put(p, [cls("WO-N", "low"), author("2026-10-26T20:00:00Z", "WO-N"), ws("2026-10-26T20:01:00Z", "WO-N"),
-                we("2026-10-26T20:06:00Z", "WO-N"), auto("2026-10-26T20:07:00Z", "WO-N", ), lock("2026-10-26T20:08:00Z")])
-        evs = [json.loads(l) for l in (p / "reports" / "events.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
-        evs[4]["gt"] = "fail"
-        put(p, evs)
-        rc, rs = approval_rows(p)
-        r = at(rs, "2026-10-26T20:08:00Z")
-        case("K77-11 사람 H3 뒤 무효 auto(gt fail) 는 근거가 아님 → '사람'",
-             rc == 0 and r.get("승인 근거") == "사람", f"rc={rc} {rs}")
 
         p = make_project(base, "relock-no-author")
         put(p, [cls("WO-P", "low"), author("2026-10-26T21:00:00Z", "WO-P"), ws("2026-10-26T21:01:00Z", "WO-P"),

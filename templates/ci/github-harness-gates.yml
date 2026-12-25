@@ -20,7 +20,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       # 프로젝트별 의존성 설치 자리 (프로젝트 언어 및 패키지 관리자에 맞게 주석을 해제하여 사용)
       # - name: Install project dependencies

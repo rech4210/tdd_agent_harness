@@ -5,7 +5,7 @@
 계약 (harness/step.py, 안내 출력만 — --check 의 막힘 · 종료 코드는 그대로)
 - --json 출력에 "commands": [문자열 목록] 추가(기존 키 불변). <slice> · <wo> · <base_tag> · <closed_tag> 는 실제 값으로 채운다.
   "S1-S5":  "python harness/run_gates.py --role test_author --base HEAD --only GT --wo <wo> --slice <slice>",
-            "python harness/mark.py review <검토자> --wo <wo> --round <N> --defects <K> --new-defects <M>"
+            "python harness/mark.py review <검토자> --wo <wo> --round <N> --defects <K> --new-defects <M> --scope tests"
   "S6":     "python harness/check_protected_paths.py --write-lock",
             "git tag -a <base_tag> -m \"<잠금 + 지시서 확정>\"",
             "python harness/step.py --slice <slice> --check delegate"
@@ -51,24 +51,26 @@ def main() -> int:
         put(p, [cls()])
         _, d, out = step(p)
         want = [f"{RG} --role test_author --base HEAD --only GT --wo WO-51 --slice WO-51",
-                "python harness/mark.py review <검토자> --wo WO-51 --round <N> --defects <K> --new-defects <M>"]
-        case("N01 S1-S5 명령 2개 (GT 자체 점검 · 검토 기록)", d.get("commands") == want, str(d.get("commands")) + out)
+                "python harness/mark.py review <검토자> --wo WO-51 --round <N> --defects <K> --new-defects <M> --scope tests --from-status <status.json>"]
+        case("N01 S1-S5 명령 2개 (GT 자체 점검 · 검토 기록 + --from-status)", d.get("commands") == want, str(d.get("commands")) + out)
         case("N02 기존 키 불변 (slice · stage · next · blockers · evidence)",
              all(k in d for k in ("slice", "stage", "next", "blockers", "evidence")), str(list(d)))
         put(p, [cls(), review(T1)])
         _, d, _ = step(p)
         case("N03 S6 명령: 잠금 · 기준 태그 wo51-base · 위임 검사",
-             d.get("commands") == ["python harness/check_protected_paths.py --write-lock",
+             d.get("commands") == ["python harness/check_protected_paths.py --write-lock --wo WO-51",
                                    'git tag -a wo51-base -m "<잠금 + 지시서 확정>"',
                                    "python harness/step.py --slice WO-51 --check delegate"], str(d.get("commands")))
         sha = commit(p, "config/test_lock.json", "{}", "lock")
         git(p, "tag", "-a", "wo51-base", "-m", "b", sha)
         put(p, [cls(), review(T1), H3, LOCK])
         _, d, _ = step(p)
-        case("N04 S7 명령: 위임 검사 · 피드백 · 판정",
+        case("N04 S7 명령: 위임 검사 · 피드백 · 판정 · impl 검토",
              d.get("commands") == ["python harness/step.py --slice WO-51 --check delegate",
                                    f"{RG} --feedback --role implementer --base wo51-base --wo WO-51",
-                                   f"{RG} --role implementer --base wo51-base --slice WO-51 --wo WO-51"], str(d.get("commands")))
+                                   f"{RG} --role implementer --base wo51-base --slice WO-51 --wo WO-51",
+                                   "python harness/mark.py review <검토자> --wo WO-51 --round <N> --defects <K> --new-defects <M> --scope impl --from-status <status.json>"],
+             str(d.get("commands")))
         impl = commit(p, "src/a.py", "x = 1\n", "impl")
         put(p, [cls(), review(T1), H3, LOCK, verdict(T4, impl, passed=False)])
         _, d, _ = step(p)
