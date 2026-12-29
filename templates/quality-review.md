@@ -98,6 +98,14 @@ Do not demand fixes or additional tests solely for syntax support outside the ta
 |:---|:---|:---|
 | 차단 · 수정 | `impact` = `security` · `loss` · `spec`, `reach` = `external` 또는 `internal` | 열림(`open`)이거나 이번 회차에 고쳤으면(`fixed`) `continue` (수렴 시 최대 5회, 비수렴·한도 도달·연속 회귀 진동 시 `escalate`) |
 | 권고 | `impact` = `format` · `other` | 중대 지적이 없으면 `stop` |
+
+### 3. r2·r3 REVISE 시 구조 한계 · 범위 분리 판단
+
+- **r2 REVISE 직후 (재구현 전 필수 판정)**: 같은 구조에 패치·우회 코드를 덧대기 전에 아래 세 가지를 먼저 판정하고 기록한다.
+  1. 현재 구조의 원천 한계인가(예: 라이브 작업 트리 제자리 수정·롤백의 OS/Git 경합(TOCTOU))?
+  2. 문제 축을 원복·분리해 후속 WO로 이관하고, 이미 검증된 범위만 먼저 마감하는 편이 나은가?
+  3. 접근 방식 자체를 전환해야 하는가(예: 격리 워크트리·전용 잠금·계약 단순화)?
+- **r3 REVISE 시점 (기본 예산 한도 도달)**: 중대 지적이 뚜렷이 줄며 수렴 중이고 원인이 1~2건의 단순 수정으로 한정된 경우를 제외하고는 자동으로 r4+를 연장하지 않는다. 비수렴 · 코드 비대화 · 구조 한계 · 동일 지점 연속 회귀(진동)가 보이면 즉시 멈추고 구조 한계와 범위 분리 선택지를 정리해 사용자에게 보고·확인을 받는다.
 | 기록 | `reach` = `unreachable` 또는 `status` = `rejected` | 기록만, 중대 지적이 없으면 `stop` |
 | 확인 필요 (해소 전) | 위험의 `impact` 그대로 · `status` = `open` (중대 위험일 때만 쓰는 등급이므로 대개 `continue`) | 최소 확인으로 해소하면 `fixed` 또는 `rejected` 로 옮긴다 |
 | 알려진 한계만 남음 | 중대 지적 없음 | `stop` (알려진 한계만으로 다음 회차를 열지 않음) |

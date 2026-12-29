@@ -50,6 +50,7 @@ HISTORY_FILENAME = "test_priority_history.json"
 MAX_RUNS = 200
 MAX_TESTS = 2000
 MAX_STATE_OUTCOMES_PER_TEST = 32
+FLAKY_CLEAR_STREAK = 5
 EWMA_SECONDS_ALPHA = 0.3
 EWMA_CATCH_RATE_ALPHA = 0.25
 MIN_COST_SECONDS = 0.2
@@ -218,8 +219,117 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
         raise
 
 
+_NON_NEG_INT_FIELDS = (
+    "runs",
+    "fails",
+    "valid_catches",
+    "flaky_count",
+    "clean_pass_streak",
+    "first_killers",
+)
+MAX_SAFE_COUNTER = 10**15
+_NON_NULL_FINITE_NUM_FIELDS = (
+    "last_seen_ts",
+    "ewma_catch_rate",
+    "flaky_cleared_ts",
+)
+_NULLABLE_FINITE_NUM_FIELDS = ("ewma_seconds",)
+_BOOL_FIELDS = ("flaky", "last_failed")
+_VALID_LAST_OUTCOMES = ("pass", "fail", "env")
+
+
+def validate_history_entry(rec: Any, tid: str = "") -> list[str]:
+    """단일 테스트 이력 레코드의 필드 타입을 엄격히 검사해 오류 목록을 반환한다."""
+    prefix = f"tests[{tid!r}]" if tid else "entry"
+    if not isinstance(rec, dict):
+        return [f"{prefix} must be dict"]
+    errs: list[str] = []
+    for k in _BOOL_FIELDS:
+        if k in rec and type(rec[k]) is not bool:
+            errs.append(f"{prefix}.{k} must be bool, got {type(rec[k]).__name__}")
+    for k in _NON_NEG_INT_FIELDS:
+        if k in rec:
+            v = rec[k]
+            if type(v) is not int or v < 0 or v > MAX_SAFE_COUNTER:
+                errs.append(f"{prefix}.{k} must be int in 0..{MAX_SAFE_COUNTER}")
+    for k in _NON_NULL_FINITE_NUM_FIELDS:
+        if k in rec and not _is_finite_number(rec[k]):
+            errs.append(f"{prefix}.{k} must be finite number")
+    for k in _NULLABLE_FINITE_NUM_FIELDS:
+        if k in rec and rec[k] is not None and not _is_finite_number(rec[k]):
+            errs.append(f"{prefix}.{k} must be finite number or null")
+    if "last_outcome" in rec and rec["last_outcome"] is not None:
+        lo = rec["last_outcome"]
+        if not isinstance(lo, str) or lo not in _VALID_LAST_OUTCOMES:
+            errs.append(f"{prefix}.last_outcome invalid: {lo!r}")
+    for k in ("last_state_key", "pending_fail_state"):
+        if k in rec and rec[k] is not None and not isinstance(rec[k], str):
+            errs.append(f"{prefix}.{k} must be str or null")
+    if "state_outcomes" in rec:
+        so = rec["state_outcomes"]
+        if not isinstance(so, dict):
+            errs.append(f"{prefix}.state_outcomes must be dict")
+        else:
+            for sk, sv in so.items():
+                if not isinstance(sk, str) or not isinstance(sv, list):
+                    errs.append(f"{prefix}.state_outcomes[{sk!r}] invalid")
+                    break
+                if any(not isinstance(it, str) or it not in ("pass", "fail") for it in sv):
+                    errs.append(f"{prefix}.state_outcomes[{sk!r}] contains invalid outcome")
+                    break
+    return errs
+
+
+def validate_history_data(raw: Any) -> list[str]:
+    """이력 JSON 전체 스키마와 엔트리 필드 타입을 엄격히 검사해 오류 목록을 반환한다."""
+    if not isinstance(raw, dict):
+        return ["root must be dict"]
+    errs: list[str] = []
+    schema = raw.get("schema")
+    if type(schema) is not int or schema != SCHEMA_VERSION:
+        errs.append(f"schema must be int {SCHEMA_VERSION}, got {schema!r}")
+    runs = raw.get("runs")
+    if not isinstance(runs, list):
+        errs.append("runs must be list")
+    else:
+        for i, r in enumerate(runs):
+            if not isinstance(r, dict):
+                errs.append(f"runs[{i}] must be dict")
+                break
+    tests = raw.get("tests")
+    if not isinstance(tests, dict):
+        errs.append("tests must be dict")
+    else:
+        for tid, rec in tests.items():
+            if not isinstance(tid, str):
+                errs.append(f"test key must be str, got {type(tid).__name__}")
+                break
+            entry_errs = validate_history_entry(rec, tid)
+            if entry_errs:
+                errs.extend(entry_errs[:3])
+                break
+    return errs
+
+
+def _read_and_validate_history_file(history_path: str | Path) -> tuple[dict[str, Any] | None, list[str]]:
+    """이력 파일을 읽어 엄격 검증한다. 파일이 없으면 (None, []). 손상/비호환이면 (None, [오류...])."""
+    p = Path(history_path)
+    if not p.exists():
+        return None, []
+    if p.is_dir():
+        return None, [f"history path is a directory: {p}"]
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as ex:
+        return None, [f"invalid JSON: {ex}"]
+    errs = validate_history_data(raw)
+    if errs:
+        return None, errs
+    return raw, []
+
+
 def load_history(history_path: str | Path) -> dict[str, Any]:
-    """이력 JSON 을 안전하게 읽는다. 없거나 손상되었으면 빈 이력을 반환한다."""
+    """이력 JSON 을 안전하게 읽는다. 없거나 손상되었으면 빈 이력을 반환하고 잘못된 엔트리는 제외한다."""
     p = Path(history_path)
     if not p.is_file():
         return _empty_history()
@@ -229,16 +339,23 @@ def load_history(history_path: str | Path) -> dict[str, Any]:
         return _empty_history()
     if not isinstance(raw, dict):
         return _empty_history()
+    schema = raw.get("schema")
+    if type(schema) is not int or schema != SCHEMA_VERSION:
+        return _empty_history()
     runs = raw.get("runs")
     tests = raw.get("tests")
     if not isinstance(runs, list) or not isinstance(tests, dict):
         return _empty_history()
     clean_tests: dict[str, dict[str, Any]] = {}
     for tid, rec in tests.items():
-        if isinstance(tid, str) and isinstance(rec, dict):
-            norm_tid = _norm_test_id(tid)
-            if norm_tid:
-                clean_tests[norm_tid] = dict(rec)
+        if not isinstance(tid, str) or not isinstance(rec, dict):
+            continue
+        if validate_history_entry(rec, tid):
+            print(f"경고: 우선순위 이력 엔트리 무시(형식 오류): {tid}", file=sys.stderr)
+            continue
+        norm_tid = _norm_test_id(tid)
+        if norm_tid:
+            clean_tests[norm_tid] = dict(rec)
     clean_runs = [dict(r) for r in runs if isinstance(r, dict)]
     return {
         "schema": SCHEMA_VERSION,
@@ -247,14 +364,43 @@ def load_history(history_path: str | Path) -> dict[str, Any]:
     }
 
 
+def _is_known_token(val: Any) -> bool:
+    s = str(val or "").strip()
+    return bool(s) and s.lower() != "unknown"
+
+
+def _is_proven_state_transition(pending_fail: str, commit_sha: Any, dirty_fp: Any) -> bool:
+    pf_sha, sep, pf_fp = pending_fail.partition(":")
+    if not sep:
+        return False
+    cur_sha = str(commit_sha or "").strip()
+    cur_fp = str(dirty_fp or "").strip()
+    if not (_is_known_token(pf_sha) and _is_known_token(cur_sha)):
+        return False
+    if _is_known_token(pf_fp) and _is_known_token(cur_fp):
+        return f"{cur_sha}:{cur_fp}" != f"{pf_sha.strip()}:{pf_fp.strip()}"
+    return cur_sha != pf_sha.strip()
+
+
 def _safe_seconds(raw: Any) -> float:
+    if isinstance(raw, bool):
+        return 0.0
     try:
         val = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0.0
     if not math.isfinite(val) or val < 0.0:
         return 0.0
     return val
+
+
+def _is_finite_number(val: Any) -> bool:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(val))
+    except (OverflowError, ValueError, TypeError):
+        return False
 
 
 def _new_test_entry(ts: float) -> dict[str, Any]:
@@ -264,6 +410,7 @@ def _new_test_entry(ts: float) -> dict[str, Any]:
         "valid_catches": 0,
         "flaky": False,
         "flaky_count": 0,
+        "clean_pass_streak": 0,
         "last_outcome": None,
         "last_failed": False,
         "last_state_key": None,
@@ -327,14 +474,30 @@ def record_run(
 
     - env_error=True 이면 점수 산정을 완전히 건너뛴다.
     - 'error' · 'skip' 결과는 결함 검출 · 불안정 점수에서 무시한다.
+    - 'env'(최초 실패 후 단독 재실행 통과) 결과는 clean_pass_streak 를 0 으로 리셋하며 flaky 해제나 valid_catches 증가를 일으키지 않는다.
+    - 기존 파일이 존재하지만 유효한 우선순위 이력 JSON 이 아니면 원본을 덮어쓰지 않고 ValueError 를 발생시킨다.
     - 동일 state_key (commit_sha:dirty_fp) 에서 pass/fail 이 모두 관측되면 flaky=True 로 표시한다.
+    - flaky 상태인 테스트가 반전·실패 없이 FLAKY_CLEAR_STREAK 회 연속 pass 하면 이력(flaky_count·state_outcomes)을 보존한 채 flaky 플래그를 자동 해제한다.
     - 이전 상태(또는 최초 실패)의 비-flaky 실패 뒤 다른 상태에서 pass 되면 valid_catches 를 1 증가시킨다.
     """
     if env_error:
         return load_history(history_path)
 
     with _history_file_lock(history_path):
-        history = load_history(history_path)
+        existing_raw, existing_errs = _read_and_validate_history_file(history_path)
+        if existing_errs:
+            raise ValueError(
+                f"refusing to overwrite invalid priority history file {history_path}: {'; '.join(existing_errs)}"
+            )
+        history = _empty_history() if existing_raw is None else {
+            "schema": SCHEMA_VERSION,
+            "runs": [dict(r) for r in existing_raw["runs"]],
+            "tests": {
+                _norm_test_id(tid): dict(rec)
+                for tid, rec in existing_raw["tests"].items()
+                if _norm_test_id(tid)
+            },
+        }
         ts = float(now_ts) if now_ts is not None else time.time()
         state_key = f"{commit_sha}:{dirty_fp}"
         tests_map: dict[str, dict[str, Any]] = history["tests"]
@@ -350,10 +513,37 @@ def record_run(
                 if not tid:
                     continue
                 outcome = str(info.get("outcome") or "").strip().lower()
-                if outcome not in ("pass", "fail"):
+                if outcome not in ("pass", "fail", "env"):
                     continue
 
                 seconds = _safe_seconds(info.get("seconds", 0.0))
+                sha_str = str(commit_sha or "").strip()
+                sha_known = _is_known_token(commit_sha)
+                fp_known = _is_known_token(dirty_fp)
+                state_known = sha_known and fp_known
+                if outcome == "env":
+                    entry = tests_map.get(tid)
+                    if entry is None:
+                        entry = _new_test_entry(ts)
+                        tests_map[tid] = entry
+                    scored_total += 1
+                    entry["clean_pass_streak"] = 0
+                    entry["runs"] = int(entry.get("runs") or 0) + 1
+                    prev_ewma_s = entry.get("ewma_seconds")
+                    if prev_ewma_s is None:
+                        entry["ewma_seconds"] = seconds
+                    else:
+                        entry["ewma_seconds"] = (
+                            EWMA_SECONDS_ALPHA * seconds
+                            + (1.0 - EWMA_SECONDS_ALPHA) * _safe_seconds(prev_ewma_s)
+                        )
+                    entry["last_outcome"] = "env"
+                    entry["last_failed"] = False
+                    entry["last_state_key"] = state_key if state_known else None
+                    entry["last_seen_ts"] = ts
+                    entry.setdefault("first_killers", 0)
+                    continue
+
                 scored_total += 1
                 if outcome == "fail":
                     scored_failed += 1
@@ -362,6 +552,45 @@ def record_run(
                 if entry is None:
                     entry = _new_test_entry(ts)
                     tests_map[tid] = entry
+
+                if not state_known:
+                    caught_valid = False
+                    state_outcomes = _normalize_state_outcomes(entry.get("state_outcomes"))
+                    pending_fail = entry.get("pending_fail_state")
+                    if outcome == "fail":
+                        entry["clean_pass_streak"] = 0
+                        entry["fails"] = int(entry.get("fails") or 0) + 1
+                        if sha_known:
+                            entry["pending_fail_state"] = f"{sha_str}:unknown"
+                    else:
+                        if isinstance(pending_fail, str) and pending_fail:
+                            pf_outcomes = state_outcomes.get(pending_fail, [])
+                            pf_flaky = "pass" in pf_outcomes and "fail" in pf_outcomes
+                            if _is_proven_state_transition(pending_fail, commit_sha, dirty_fp) and not pf_flaky:
+                                entry["valid_catches"] = int(entry.get("valid_catches") or 0) + 1
+                                caught_valid = True
+                        entry["pending_fail_state"] = None
+                        prev_catch_rate = float(entry.get("ewma_catch_rate") or 0.0)
+                        catch_obs = 1.0 if caught_valid else 0.0
+                        entry["ewma_catch_rate"] = (
+                            EWMA_CATCH_RATE_ALPHA * catch_obs
+                            + (1.0 - EWMA_CATCH_RATE_ALPHA) * prev_catch_rate
+                        )
+                    entry["runs"] = int(entry.get("runs") or 0) + 1
+                    prev_ewma_s = entry.get("ewma_seconds")
+                    if prev_ewma_s is None:
+                        entry["ewma_seconds"] = seconds
+                    else:
+                        entry["ewma_seconds"] = (
+                            EWMA_SECONDS_ALPHA * seconds
+                            + (1.0 - EWMA_SECONDS_ALPHA) * _safe_seconds(prev_ewma_s)
+                        )
+                    entry["last_outcome"] = outcome
+                    entry["last_failed"] = outcome == "fail"
+                    entry["last_state_key"] = None
+                    entry["last_seen_ts"] = ts
+                    entry.setdefault("first_killers", 0)
+                    continue
 
                 state_outcomes = _normalize_state_outcomes(entry.get("state_outcomes"))
                 prev_outcomes = list(state_outcomes.get(state_key, []))
@@ -384,14 +613,23 @@ def record_run(
 
                 if is_flaky_on_state:
                     entry["flaky"] = True
+                    entry["clean_pass_streak"] = 0
                     if (not already_flaky_on_state) or (
                         prev_last_state == state_key
                         and prev_last_outcome in ("pass", "fail")
                         and prev_last_outcome != outcome
                     ):
                         entry["flaky_count"] = int(entry.get("flaky_count") or 0) + 1
-                    if entry.get("pending_fail_state") == state_key:
+                    if entry.get("pending_fail_state") in (state_key, f"{sha_str}:unknown"):
                         entry["pending_fail_state"] = None
+                elif outcome == "fail":
+                    entry["clean_pass_streak"] = 0
+                else:
+                    streak = int(entry.get("clean_pass_streak") or 0) + 1
+                    entry["clean_pass_streak"] = streak
+                    if bool(entry.get("flaky")) and streak >= FLAKY_CLEAR_STREAK:
+                        entry["flaky"] = False
+                        entry["flaky_cleared_ts"] = ts
 
                 caught_valid = False
                 pending_fail = entry.get("pending_fail_state")
@@ -404,7 +642,7 @@ def record_run(
                     if isinstance(pending_fail, str) and pending_fail:
                         pf_outcomes = state_outcomes.get(pending_fail, [])
                         pf_flaky = "pass" in pf_outcomes and "fail" in pf_outcomes
-                        if pending_fail != state_key and not pf_flaky:
+                        if _is_proven_state_transition(pending_fail, commit_sha, dirty_fp) and not pf_flaky:
                             entry["valid_catches"] = int(entry.get("valid_catches") or 0) + 1
                             caught_valid = True
                         entry["pending_fail_state"] = None
@@ -474,6 +712,11 @@ def record_run(
                 history["runs"] = []
 
         history["tests"] = _cap_tests_ring(tests_map, max_tests)
+        post_errs = validate_history_data(history)
+        if post_errs:
+            raise ValueError(
+                f"refusing to write invalid priority history file {history_path}: {'; '.join(post_errs)}"
+            )
         _atomic_write_json(Path(history_path), history)
         return history
 
@@ -541,11 +784,15 @@ def _matches_changed_files(test_id: str, changed_tokens: list[tuple[str, str, st
 
 
 def _first_killer_rate(entry: dict[str, Any]) -> float:
-    fk = max(0, int(entry.get("first_killers") or 0))
-    if fk <= 0:
+    try:
+        fk = max(0, int(entry.get("first_killers") or 0))
+        if fk <= 0:
+            return 0.0
+        runs = max(1, int(entry.get("runs") or 0))
+        rate = float(fk) / float(fk + runs)
+        return rate if math.isfinite(rate) else 0.0
+    except (OverflowError, ValueError, TypeError):
         return 0.0
-    runs = max(1, int(entry.get("runs") or 0))
-    return float(fk) / float(fk + runs)
 
 
 def compute_priority_plan(
@@ -562,12 +809,12 @@ def compute_priority_plan(
     norm_changed = _normalize_changed_files(changed_files)
     changed_tokens = _prepare_changed_tokens(norm_changed)
 
-    flaky_ids = sorted(tid for tid, e in tests_map.items() if bool(e.get("flaky")))
+    flaky_ids = sorted(tid for tid, e in tests_map.items() if e.get("flaky") is True)
 
     tier1_pairs: list[tuple[float, str]] = []
     tier1_set: set[str] = set()
     for tid, entry in tests_map.items():
-        if bool(entry.get("last_failed")) or _matches_changed_files(tid, changed_tokens):
+        if (entry.get("last_failed") is True) or _matches_changed_files(tid, changed_tokens):
             sec = _safe_seconds(entry.get("ewma_seconds", 0.0))
             tier1_pairs.append((sec, tid))
             tier1_set.add(tid)
@@ -579,12 +826,17 @@ def compute_priority_plan(
     for tid, entry in tests_map.items():
         if tid in tier1_set:
             continue
-        if bool(entry.get("flaky")):
+        if entry.get("flaky") is True:
             continue
         catches = int(entry.get("valid_catches") or 0)
         if catches < min_catches:
             continue
-        ewma_catch_rate = max(0.0, float(entry.get("ewma_catch_rate") or 0.0))
+        try:
+            ewma_catch_rate = max(0.0, float(entry.get("ewma_catch_rate") or 0.0))
+        except (OverflowError, ValueError, TypeError):
+            ewma_catch_rate = 0.0
+        if not math.isfinite(ewma_catch_rate):
+            ewma_catch_rate = 0.0
         fk_rate = _first_killer_rate(entry)
         ewma_sec = _safe_seconds(entry.get("ewma_seconds", 0.0))
         cost = max(ewma_sec, MIN_COST_SECONDS)
@@ -742,8 +994,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.subcommand == "status":
         hist = load_history(hist_path)
         tests_map = hist["tests"]
-        flaky = sorted(tid for tid, e in tests_map.items() if bool(e.get("flaky")))
-        last_failed = sorted(tid for tid, e in tests_map.items() if bool(e.get("last_failed")))
+        flaky = sorted(tid for tid, e in tests_map.items() if e.get("flaky") is True)
+        last_failed = sorted(tid for tid, e in tests_map.items() if e.get("last_failed") is True)
         top_catches = sorted(
             (
                 {
@@ -754,7 +1006,7 @@ def main(argv: list[str] | None = None) -> int:
                     "first_killers": int(e.get("first_killers") or 0),
                 }
                 for tid, e in tests_map.items()
-                if int(e.get("valid_catches") or 0) > 0 and not bool(e.get("flaky"))
+                if int(e.get("valid_catches") or 0) > 0 and e.get("flaky") is not True
             ),
             key=lambda x: (-x["valid_catches"], x["ewma_seconds"], x["id"]),
         )[:10]

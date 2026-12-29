@@ -9,6 +9,7 @@ config/ 가 없으면 예전 배치(harness/ 안의 *.toml)를 읽는다. 기존
 from __future__ import annotations
 
 import os
+import posixpath
 import subprocess
 import sys
 from pathlib import Path
@@ -24,6 +25,23 @@ AGENTS = CONFIG / "agents.toml"
 ASSIGNMENTS = CONFIG / "assignments.toml"
 LOCK = CONFIG / "test_lock.json"
 ARCHITECTURE = CONFIG / "architecture.toml"
+
+CACHE_EXCLUDED_DOC_PATHS = frozenset({
+    "config/test_lock.json",
+    "docs/HANDOFF.md",
+    "docs/DECISIONS.md",
+})
+CACHE_EXCLUDED_DOC_PREFIXES = ("work_orders/", "specs/")
+
+
+def is_cache_excluded_doc(rel: str) -> bool:
+    """변이 캐시 키(증분 · 입장용 pt_raw)에서 제외하는 비실행 운영 문서 여부."""
+    norm = posixpath.normpath(rel.replace("\\", "/"))
+    if norm.startswith("./"):
+        norm = norm[2:]
+    if norm in CACHE_EXCLUDED_DOC_PATHS:
+        return True
+    return norm.endswith(".md") and any(norm.startswith(p) for p in CACHE_EXCLUDED_DOC_PREFIXES)
 
 
 def cache_root(root: Path | None = None) -> Path:

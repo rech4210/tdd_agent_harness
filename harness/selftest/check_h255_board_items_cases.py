@@ -777,6 +777,209 @@ class Files(unittest.TestCase):
             },
         )
 
+    def test_tier2_reflog_revert_and_remerge_chronology(self) -> None:
+        root = self.top / "repo_tier2_revert_chrono"
+        log_path = root / ".git" / "logs" / "refs" / "heads" / "main"
+        log_path.parent.mkdir(parents=True)
+        (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        o1, o2, o3, o4 = "1" * 40, "2" * 40, "3" * 40, "4" * 40
+        t1, t2, t3, t4 = 1798390000, 1798391000, 1798392000, 1798393000
+        log_path.write_text(
+            # merge -> revert (no re-merge): stays open
+            f"{o1} {o2} KMS <t@example.com> {t1} +0900\tmerge wo/h510: Merge made by the 'ort' strategy.\n"
+            f"{o2} {o3} KMS <t@example.com> {t2} +0900\tcommit: Revert \"Merge branch 'wo/h510' into main\"\n"
+            # merge -> commit (merge): Revert (no re-merge): stays open
+            f"{o3} {o4} KMS <t@example.com> {t1} +0900\tmerge wo/h511: Merge made by the 'ort' strategy.\n"
+            f"{o4} {o1} KMS <t@example.com> {t2} +0900\tcommit (merge): Revert \"WO-H511\"\n"
+            # merge -> revert -> re-merge: closed at t3
+            f"{o1} {o2} KMS <t@example.com> {t1} +0900\tmerge wo/h512: Merge made by the 'ort' strategy.\n"
+            f"{o2} {o3} KMS <t@example.com> {t2} +0900\trevert: WO-H512\n"
+            f"{o3} {o4} KMS <t@example.com> {t3} +0900\tmerge wo/h512: Merge made by the 'ort' strategy.\n"
+            # benign REVERT_HEAD / reverted identifier does NOT suppress a valid merge
+            f"{o4} {o1} KMS <t@example.com> {t4} +0900\tmerge wo/h513: Merge made by the 'ort' strategy. (REVERT_HEAD check)\n",
+            encoding="utf-8",
+        )
+        got = board_items.read_closed(root, {"WO-H510", "WO-H511", "WO-H512", "WO-H513"})
+        self.assertEqual(
+            got,
+            {
+                "WO-H512": datetime.fromtimestamp(t3, timezone.utc),
+                "WO-H513": datetime.fromtimestamp(t4, timezone.utc),
+            },
+        )
+        # Same-day DECISIONS.md merge entry does NOT revive a WO reverted in reflog
+        (root / "dev").mkdir(parents=True)
+        rev_day = datetime.fromtimestamp(t2, timezone.utc).strftime("%Y-%m-%d")
+        (root / "dev" / "DECISIONS.md").write_text(
+            f"## HD-240 구기록 ({rev_day}, WO-H510)\n\n"
+            "| 검토 | 로컬 main에 합쳤다(`deadbee`) |\n",
+            encoding="utf-8",
+        )
+        self.assertNotIn("WO-H510", board_items.read_closed(root, {"WO-H510"}))
+
+    def test_tier2_reflog_branch_and_xref_scoping(self) -> None:
+        root = self.top / "repo_tier2_scoping"
+        log_path = root / ".git" / "logs" / "refs" / "heads" / "main"
+        log_path.parent.mkdir(parents=True)
+        (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        o1, o2, o3, o4 = "1" * 40, "2" * 40, "3" * 40, "4" * 40
+        t1, t2, t3 = 1798390000, 1798391000, 1798392000
+        log_path.write_text(
+            f"{o1} {o2} KMS <t@example.com> {t1} +0900\tmerge wo/h310: Merge made by the 'ort' strategy. (후속 WO-H311)\n"
+            f"{o2} {o3} KMS <t@example.com> {t2} +0900\tcommit (merge): Merge branch 'wo/h312' into main (ref WO-H313)\n"
+            f"{o3} {o4} KMS <t@example.com> {t3} +0900\tcommit (merge): accept WO-H314 (참고: WO-H315) (선행 WO-H316) (see WO-H317)\n",
+            encoding="utf-8",
+        )
+        got = board_items.read_closed(
+            root,
+            {f"WO-H31{i}" for i in range(0, 8)},
+        )
+        self.assertEqual(
+            got,
+            {
+                "WO-H310": datetime.fromtimestamp(t1, timezone.utc),
+                "WO-H312": datetime.fromtimestamp(t2, timezone.utc),
+                "WO-H314": datetime.fromtimestamp(t3, timezone.utc),
+            },
+        )
+
+    def test_tier2_decisions_prose_vs_refusal_and_per_wo_exclusion(self) -> None:
+        root = self.top / "repo_tier2_dec_ctx"
+        (root / "dev").mkdir(parents=True)
+        (root / "dev" / "DECISIONS.md").write_text(
+            "## HD-241 본문 문맥 정상 병합 (2026-12-29, WO-H500)\n\n"
+            "| 검토 | 로컬 main에 합쳤다(`abc1234`), 미병합 실험 5곳 유지 · REVERT_HEAD 언급 |\n\n"
+            "## HD-242 부분 보류 (2026-12-29, WO-H501 · H502)\n\n"
+            "| 검토 | 로컬 main에 합쳤다(`def5678`). WO-H502 보류 |\n\n"
+            "## HD-243 부분 합치지 않음 (2026-12-29, WO-H503 · H504)\n\n"
+            "| 검토 | 로컬 main에 합쳤다(`1112223`). WO-H504 합치지 않음 |\n\n"
+            "## HD-244 부분 미병합 (2026-12-29, WO-H505 · H506)\n\n"
+            "| 검토 | 로컬 main에 합쳤다(`4445556`). WO-H506 미병합 |\n\n"
+            "## HD-245 부분 제외 (2026-12-29, WO-H507 · H508)\n\n"
+            "| 검토 | 로컬 main에 합쳤다(`7778889`). WO-H508 제외 |\n\n"
+            "## HD-246 병합 취소 (2026-12-29, WO-H509)\n\n"
+            "| 검토 | 로컬 main에 합쳤다(`9990001`) 이후 병합 취소 |\n\n"
+            "## HD-247 미병합 상태 (2026-12-29, WO-H510)\n\n"
+            "| 검토 | 로컬 main에 합쳤다 대상이나 미병합 상태 |\n",
+            encoding="utf-8",
+        )
+        wos = {f"WO-H5{i:02d}" for i in range(0, 11)}
+        got = board_items.read_closed(root, wos)
+        expected_dt = datetime(2026, 12, 29, tzinfo=timezone.utc)
+        self.assertEqual(
+            got,
+            {
+                "WO-H500": expected_dt,
+                "WO-H501": expected_dt,
+                "WO-H503": expected_dt,
+                "WO-H505": expected_dt,
+                "WO-H507": expected_dt,
+            },
+        )
+
+    def test_tier1_tag_wins_over_reverted_tier2(self) -> None:
+        root = self.top / "repo_tier1_over_rev"
+        tags = root / ".git" / "refs" / "tags"
+        tags.mkdir(parents=True)
+        t_tag = 1798380000
+        t_merge = 1798390000
+        t_revert = 1798395000
+        tag_file = tags / "woh520-closed"
+        tag_file.write_text("a" * 40 + "\n", encoding="utf-8")
+        os.utime(tag_file, (t_tag, t_tag))
+        log_path = root / ".git" / "logs" / "refs" / "heads" / "main"
+        log_path.parent.mkdir(parents=True)
+        (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        log_path.write_text(
+            f"{'1' * 40} {'2' * 40} KMS <t@example.com> {t_merge} +0900\tmerge wo/h520: Merge made by the 'ort' strategy.\n"
+            f"{'2' * 40} {'3' * 40} KMS <t@example.com> {t_revert} +0900\tcommit: Revert \"Merge branch 'wo/h520' into main\"\n",
+            encoding="utf-8",
+        )
+        got = board_items.read_closed(root, {"WO-H520"})
+        self.assertEqual(got, {"WO-H520": datetime.fromtimestamp(t_tag, timezone.utc)})
+
+    def test_r1_f1_to_f4_regressions(self) -> None:
+        root = self.top / "repo_r1_fixes"
+        log_path = root / ".git" / "logs" / "refs" / "heads" / "main"
+        log_path.parent.mkdir(parents=True)
+        (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        # F2: 2026-12-29 02:30:00+0900 (2026-12-28 17:30:00Z) revert vs DECISIONS.md (2026-12-29)
+        t_merge_f2 = int(datetime(2026, 12, 29, 1, 0, tzinfo=timezone(timedelta(hours=9))).timestamp())
+        t_rev_f2 = int(datetime(2026, 12, 29, 2, 30, tzinfo=timezone(timedelta(hours=9))).timestamp())
+        # F3: parenthetical xref notes containing 미병합 / revert must not cancel valid merge of target branch
+        t_f3 = int(datetime(2026, 12, 29, 10, 0, tzinfo=timezone(timedelta(hours=9))).timestamp())
+        log_path.write_text(
+            f"{'1' * 40} {'2' * 40} KMS <t@example.com> {t_merge_f2} +0900\tmerge wo/h602: Merge made by the 'ort' strategy.\n"
+            f"{'2' * 40} {'3' * 40} KMS <t@example.com> {t_rev_f2} +0900\tcommit: Revert \"Merge branch 'wo/h602' into main\"\n"
+            f"{'3' * 40} {'4' * 40} KMS <t@example.com> {t_f3} +0900\tcommit (merge): Merge branch 'wo/h603' into main (참고: WO-H604 미병합)\n"
+            f"{'4' * 40} {'5' * 40} KMS <t@example.com> {t_f3} +0900\tcommit (merge): WO-H605 (후속: revert WO-H606)\n",
+            encoding="utf-8",
+        )
+        (root / "dev").mkdir(parents=True)
+        (root / "dev" / "DECISIONS.md").write_text(
+            # F1: shorthand H601 excluded right in heading paren
+            "## HD-250 축약 보류 (2026-12-29, WO-H600 · H601 보류)\n\n"
+            "| 검토 | 로컬 main에 합쳤다(`abc0001`) |\n\n"
+            # F2: same KST calendar date as revert must stay open
+            "## HD-251 한국시간 되돌림 (2026-12-29, WO-H602)\n\n"
+            "| 검토 | 로컬 main에 합쳤다(`abc0002`) |\n\n"
+            # F4: per-WO benign worktree prose must NOT exclude H607
+            "## HD-252 실험 정리 문맥 (2026-12-29, WO-H607)\n\n"
+            "| 검토 | 로컬 main에 합쳤다(`abc0003`). WO-H607 미병합 실험 5곳 유지 |\n",
+            encoding="utf-8",
+        )
+        wos = {f"WO-H60{i}" for i in range(0, 8)}
+        got = board_items.read_closed(root, wos)
+        self.assertEqual(
+            got,
+            {
+                "WO-H600": datetime(2026, 12, 29, tzinfo=timezone.utc),
+                "WO-H603": datetime.fromtimestamp(t_f3, timezone.utc),
+                "WO-H605": datetime.fromtimestamp(t_f3, timezone.utc),
+                "WO-H607": datetime(2026, 12, 29, tzinfo=timezone.utc),
+            },
+        )
+
+    def test_r2_f6_f7_xref_boundaries_and_order(self) -> None:
+        root = self.top / "repo_r2_fixes"
+        log_path = root / ".git" / "logs" / "refs" / "heads" / "main"
+        log_path.parent.mkdir(parents=True)
+        (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        o = [f"{i % 10}" * 40 for i in range(1, 12)]
+        t_base = int(datetime(2026, 12, 29, 12, 0, tzinfo=timezone(timedelta(hours=9))).timestamp())
+        t_rev = t_base + 60
+        log_path.write_text(
+            # F6: Merge branch inside xref must NOT override real target WO
+            f"{o[0]} {o[1]} KMS <t@example.com> {t_base} +0900\tcommit (merge): WO-H605 (참고: Merge branch 'wo/h606' into main)\n"
+            f"{o[1]} {o[2]} KMS <t@example.com> {t_base} +0900\tcommit (merge): (참고: Merge branch 'wo/h608' into main) Merge branch 'wo/h607' into main\n"
+            # F7: nested parens inside xref
+            f"{o[2]} {o[3]} KMS <t@example.com> {t_base} +0900\tcommit (merge): WO-H609 (참고: WO-H610 (보류), WO-H611)\n"
+            # F7: unclosed paren fails closed through end of line
+            f"{o[3]} {o[4]} KMS <t@example.com> {t_base} +0900\tcommit (merge): WO-H612 (참고: WO-H613\n"
+            f"{o[4]} {o[5]} KMS <t@example.com> {t_base} +0900\tcommit (merge): WO-H614 (참고: WO-H615 (보류), WO-H616\n"
+            # F7 guard: skip keyword outside parens still skips entry
+            f"{o[5]} {o[6]} KMS <t@example.com> {t_base} +0900\tcommit (merge): WO-H617 (참고: WO-H618) 미병합\n"
+            # F7 guard: revert referencing Merge branch in xref reverts only the real target
+            f"{o[6]} {o[7]} KMS <t@example.com> {t_base} +0900\tmerge wo/h619: Merge made by the 'ort' strategy.\n"
+            f"{o[7]} {o[8]} KMS <t@example.com> {t_base} +0900\tmerge wo/h620: Merge made by the 'ort' strategy.\n"
+            f"{o[8]} {o[9]} KMS <t@example.com> {t_rev} +0900\tcommit: Revert \"WO-H619\" (참고: Merge branch 'wo/h620' into main)\n",
+            encoding="utf-8",
+        )
+        wos = {f"WO-H{n}" for n in range(605, 621)}
+        got = board_items.read_closed(root, wos)
+        dt_base = datetime.fromtimestamp(t_base, timezone.utc)
+        self.assertEqual(
+            got,
+            {
+                "WO-H605": dt_base,
+                "WO-H607": dt_base,
+                "WO-H609": dt_base,
+                "WO-H612": dt_base,
+                "WO-H614": dt_base,
+                "WO-H620": dt_base,
+            },
+        )
+
 
 class Asks(unittest.TestCase):
     def setUp(self) -> None:

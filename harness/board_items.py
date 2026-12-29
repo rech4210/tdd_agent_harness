@@ -408,7 +408,18 @@ _HEAD_REF_LIMIT = 1024
 _REFLOG_LIMIT = 4 * 1024 * 1024
 _DECISIONS_LIMIT = 2 * 1024 * 1024
 _REFLOG_TZ_RE = re.compile(r"^[+-]\d{4}$")
-_REFLOG_SKIP_WORDS = ("revert", "미병합", "합치지 않")
+_REFLOG_REVERT_ENTRY_RE = re.compile(
+    r"^(?:commit(?:\s*\([^)]*\))?:\s*revert\b|revert:)",
+    re.IGNORECASE,
+)
+_REFLOG_REVERT_WORD_RE = re.compile(r"\brevert\b", re.IGNORECASE)
+_REFLOG_SKIP_PHRASES = ("미병합", "합치지 않")
+_REFLOG_MERGE_PREFIX_RE = re.compile(r"^merge\s+([^\s:]+):\s*.*Merge made by", re.IGNORECASE)
+_REFLOG_MERGE_BRANCH_RE = re.compile(r"\bMerge branch\s+'([^']+)'", re.IGNORECASE)
+_XREF_START_RE = re.compile(
+    r"\(\s*(?:참고|후속|선행|ref|see)(?:\s*[:：]|\s+)",
+    re.IGNORECASE,
+)
 _HD_HEADING_RE = re.compile(r"^## HD-\d+\b.*$")
 _HD_DATE_PAREN_RE = re.compile(r"\((\d{4})-(\d{2})-(\d{2})(?:\s*[,·]([^)]*))?\)")
 _HD_WO_RE = re.compile(r"(?<![A-Za-z0-9_-])(WO-[A-Za-z0-9_-]+)(?![A-Za-z0-9_-])", re.IGNORECASE)
@@ -421,22 +432,93 @@ _DECISIONS_MERGE_PHRASES = (
     "합쳤다(",
     "합침(",
 )
-_DECISIONS_REFUSAL_PHRASES = ("합치지 않", "미병합", "병합하지 않")
-_REFLOG_CACHE: dict[Path, tuple[tuple[int, int], tuple[tuple[int, str], ...]]] = {}
+_DECISIONS_REFUSAL_PHRASES = (
+    "합치지 않",
+    "병합하지 않",
+    "미병합 유지",
+    "미병합 상태",
+    "병합 취소",
+)
+_PER_WO_EXCLUDE_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(WO-[A-Za-z0-9_-]+)(?![A-Za-z0-9_-])`?"
+    r"(?:은|는|만|도|이|가)?(?:\s*[:：—–·\-]?\s*|\s*\(\s*)"
+    r"(?:보류|미병합(?!\s*(?:실험|작업\s*폴더|워크트리|가지|브랜치))|병합\s*제외|병합\s*보류|제외|합치지\s*않|병합하지\s*않)",
+    re.IGNORECASE,
+)
+_PER_SHORT_EXCLUDE_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])([A-Za-z]+\d+[A-Za-z0-9_-]*)(?![A-Za-z0-9_-])`?"
+    r"(?:은|는|만|도|이|가)?(?:\s*[:：—–·\-]?\s*|\s*\(\s*)"
+    r"(?:보류|미병합(?!\s*(?:실험|작업\s*폴더|워크트리|가지|브랜치))|병합\s*제외|병합\s*보류|제외|합치지\s*않|병합하지\s*않)",
+    re.IGNORECASE,
+)
+_REFLOG_CACHE: dict[Path, tuple[tuple[int, int], tuple[tuple[int, str, str, str], ...]]] = {}
 _DECISIONS_CACHE: dict[Path, tuple[tuple[int, int], dict[str, datetime]]] = {}
 
 
-def _parse_reflog_merges(text: str) -> tuple[tuple[int, str], ...]:
-    entries: list[tuple[int, str]] = []
+def _parse_tz_offset(tz_raw: str) -> timezone:
+    sign = 1 if tz_raw[0] == "+" else -1
+    hours = int(tz_raw[1:3])
+    minutes = int(tz_raw[3:5])
+    return timezone(timedelta(minutes=sign * (hours * 60 + minutes)))
+
+
+def _strip_xref_notes(msg: str) -> str:
+    """괄호 안 참고·후속·선행·ref·see 구간을 중첩 괄호까지 포함해 제거한다.
+
+    닫는 괄호가 부족해 경계가 불확실하면 그 여는 괄호부터 끝까지 fail-closed 로 잘라낸다.
+    """
+    out: list[str] = []
+    pos = 0
+    n = len(msg)
+    while pos < n:
+        m = _XREF_START_RE.search(msg, pos)
+        if m is None:
+            out.append(msg[pos:])
+            break
+        out.append(msg[pos : m.start()])
+        depth = 0
+        i = m.start()
+        while i < n:
+            ch = msg[i]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+            i += 1
+        if depth > 0:
+            break
+        pos = i
+    return "".join(out)
+
+
+def _reflog_target_text(cleaned_msg: str) -> str:
+    prefix_match = _REFLOG_MERGE_PREFIX_RE.match(cleaned_msg)
+    if prefix_match is not None:
+        return prefix_match.group(1)
+    branch_match = _REFLOG_MERGE_BRANCH_RE.search(cleaned_msg)
+    if branch_match is not None:
+        return branch_match.group(1)
+    return cleaned_msg
+
+
+def _parse_reflog_merges(text: str) -> tuple[tuple[int, str, str, str], ...]:
+    entries: list[tuple[int, str, str, str]] = []
     for raw_line in text.splitlines():
         header, sep, msg = raw_line.partition("\t")
         if not sep or not msg:
             continue
-        is_merge = (msg.startswith("merge ") and "Merge made by" in msg) or msg.startswith("commit (merge):")
-        if not is_merge:
+        cleaned = _strip_xref_notes(msg)
+        is_revert = _REFLOG_REVERT_ENTRY_RE.match(cleaned) is not None
+        is_merge = (cleaned.startswith("merge ") and "Merge made by" in cleaned) or cleaned.startswith("commit (merge):")
+        if not is_revert and not is_merge:
             continue
-        msg_low = msg.lower()
-        if any(skip in msg_low for skip in _REFLOG_SKIP_WORDS):
+        if not is_revert and (
+            _REFLOG_REVERT_WORD_RE.search(cleaned) is not None
+            or any(skip in cleaned for skip in _REFLOG_SKIP_PHRASES)
+        ):
             continue
         parts = header.rsplit(" ", 2)
         if len(parts) != 3:
@@ -450,7 +532,8 @@ def _parse_reflog_merges(text: str) -> tuple[tuple[int, str], ...]:
         unix_ts = int(ts_raw)
         if unix_ts <= 0:
             continue
-        entries.append((unix_ts, msg))
+        kind = "revert" if is_revert else "merge"
+        entries.append((unix_ts, tz_raw, kind, _reflog_target_text(cleaned)))
     return tuple(entries)
 
 
@@ -472,83 +555,95 @@ def _wo_reflog_pattern(wo: str) -> re.Pattern[str]:
     )
 
 
-def _read_reflog_closed(root: Path, wos: set[str]) -> dict[str, datetime]:
-    """주 브랜치 reflog 의 병합 기록에서 닫힌 일감의 최신 UTC 시각을 읽는다."""
+def _read_reflog_state(root: Path, wos: set[str]) -> tuple[dict[str, datetime], dict[str, datetime]]:
+    """주 브랜치 reflog 의 병합·되돌리기 기록에서 (닫힌 시각, 되돌린 시각)을 시간순으로 읽는다."""
     git_dir = root / ".git"
     if _dir_status(git_dir) != "dir":
-        return {}
+        return {}, {}
     try:
         git_dir_resolved = git_dir.resolve()
     except (OSError, ValueError, RuntimeError):
-        return {}
+        return {}, {}
     head_body = _read_regular_file(git_dir / "HEAD", git_dir_resolved, "HEAD", _HEAD_REF_LIMIT)
     if head_body is None:
-        return {}
+        return {}, {}
     try:
         head_text = head_body.decode("utf-8").strip()
     except ValueError:
-        return {}
+        return {}, {}
     if not head_text.startswith("ref: refs/heads/"):
-        return {}
+        return {}, {}
     branch = head_text[len("ref: refs/heads/"):].strip()
     if (not branch or "\x00" in branch or "\\" in branch or ":" in branch
             or branch.startswith("/") or branch.endswith("/")
             or Path(branch).is_absolute() or Path(branch).drive):
-        return {}
+        return {}, {}
     branch_parts = branch.split("/")
     if any(part in ("", ".", "..") for part in branch_parts):
-        return {}
+        return {}, {}
     cur = git_dir
     for part in ("logs", "refs", "heads", *branch_parts[:-1]):
         cur = cur / part
         if _dir_status(cur) != "dir":
-            return {}
+            return {}, {}
     try:
         parent_resolved = cur.resolve()
     except (OSError, ValueError, RuntimeError):
-        return {}
+        return {}, {}
     if not parent_resolved.is_relative_to(git_dir_resolved):
-        return {}
+        return {}, {}
     log_name = branch_parts[-1]
     log_path = cur / log_name
     try:
         st = log_path.lstat()
     except OSError:
-        return {}
+        return {}, {}
     if _is_link_or_junction(log_path, st) or not stat.S_ISREG(st.st_mode) or st.st_size > _REFLOG_LIMIT:
-        return {}
+        return {}, {}
     try:
         resolved = log_path.resolve()
     except (OSError, ValueError, RuntimeError):
-        return {}
+        return {}, {}
     if resolved.parent != parent_resolved or resolved.name != log_name:
-        return {}
+        return {}, {}
     sig = (st.st_mtime_ns, st.st_size)
     cached = _REFLOG_CACHE.get(resolved)
     if cached is None or cached[0] != sig:
         body = _read_regular_file(log_path, parent_resolved, log_name, _REFLOG_LIMIT)
         if body is None:
             _REFLOG_CACHE.pop(resolved, None)
-            return {}
+            return {}, {}
         entries = _parse_reflog_merges(body.decode("utf-8", errors="replace"))
         _REFLOG_CACHE[resolved] = (sig, entries)
     else:
         entries = cached[1]
     if not entries:
-        return {}
+        return {}, {}
     patterns = {wo: _wo_reflog_pattern(wo) for wo in wos}
-    found: dict[str, datetime] = {}
-    for unix_ts, msg in entries:
+    latest: dict[str, tuple[int, int, str, str]] = {}
+    for idx, (unix_ts, tz_raw, kind, target) in enumerate(entries):
+        for wo, pat in patterns.items():
+            if pat.search(target):
+                prev = latest.get(wo)
+                if prev is None or (unix_ts, idx) >= (prev[0], prev[1]):
+                    latest[wo] = (unix_ts, idx, tz_raw, kind)
+    closed: dict[str, datetime] = {}
+    reverted: dict[str, datetime] = {}
+    for wo, (unix_ts, _idx, tz_raw, kind) in latest.items():
         try:
-            ts_dt = datetime.fromtimestamp(unix_ts, timezone.utc)
+            if kind == "merge":
+                closed[wo] = datetime.fromtimestamp(unix_ts, timezone.utc)
+            else:
+                # Preserve reflog timezone so local-dated DECISIONS.md entries compare on the same calendar date (F2).
+                reverted[wo] = datetime.fromtimestamp(unix_ts, _parse_tz_offset(tz_raw))
         except (OSError, OverflowError, ValueError):
             continue
-        for wo, pat in patterns.items():
-            if pat.search(msg):
-                prev = found.get(wo)
-                if prev is None or ts_dt > prev:
-                    found[wo] = ts_dt
-    return found
+    return closed, reverted
+
+
+def _read_reflog_closed(root: Path, wos: set[str]) -> dict[str, datetime]:
+    """주 브랜치 reflog 의 병합 기록에서 닫힌 일감의 최신 UTC 시각을 읽는다."""
+    return _read_reflog_state(root, wos)[0]
 
 
 def _extract_heading_wos(text: str) -> set[str]:
@@ -573,6 +668,23 @@ def _extract_heading_wos(text: str) -> set[str]:
     return found
 
 
+def _extract_excluded_wos(text: str, heading_wos: set[str]) -> tuple[set[str], str]:
+    excluded: set[str] = set()
+    for m in _PER_WO_EXCLUDE_RE.finditer(text):
+        excluded.add(m.group(1).casefold())
+    residual = _PER_WO_EXCLUDE_RE.sub("", text)
+    if heading_wos:
+        for m in _PER_SHORT_EXCLUDE_RE.finditer(residual):
+            cand = f"wo-{m.group(1)}".casefold()
+            if cand in heading_wos:
+                excluded.add(cand)
+        residual = _PER_SHORT_EXCLUDE_RE.sub(
+            lambda m: "" if f"wo-{m.group(1)}".casefold() in heading_wos else m.group(0),
+            residual,
+        )
+    return excluded, residual
+
+
 def _parse_decisions_merged(text: str) -> dict[str, datetime]:
     out: dict[str, datetime] = {}
     heading: str | None = None
@@ -595,9 +707,12 @@ def _parse_decisions_merged(text: str) -> dict[str, datetime]:
         body = "\n".join(body_lines)
         if not any(phrase in body for phrase in _DECISIONS_MERGE_PHRASES):
             return
-        if any(phrase in body for phrase in _DECISIONS_REFUSAL_PHRASES):
+        excluded_h, _ = _extract_excluded_wos(heading, wos_found)
+        excluded_b, residual_body = _extract_excluded_wos(body, wos_found)
+        excluded = excluded_h | excluded_b
+        if any(phrase in residual_body for phrase in _DECISIONS_REFUSAL_PHRASES):
             return
-        for key in wos_found:
+        for key in wos_found - excluded:
             prev = out.get(key)
             if prev is None or closed_dt > prev:
                 out[key] = closed_dt
@@ -699,12 +814,17 @@ def read_closed(root: Path, wos: set[str]) -> dict[str, datetime | None]:
             except (OSError, ValueError, KeyError, IndexError, RuntimeError):
                 continue
     remaining = {wo for wo in wos if isinstance(wo, str) and wo.strip() and wo not in out}
+    reverted_reflog: dict[str, datetime] = {}
     if remaining:
-        for wo, closed_at in _read_reflog_closed(root, remaining).items():
+        reflog_closed, reverted_reflog = _read_reflog_state(root, remaining)
+        for wo, closed_at in reflog_closed.items():
             out[wo] = closed_at
         remaining = {wo for wo in remaining if wo not in out}
     if remaining:
         for wo, closed_at in _read_decisions_closed(root, remaining).items():
+            rev_dt = reverted_reflog.get(wo)
+            if rev_dt is not None and closed_at.date() <= rev_dt.date():
+                continue
             out[wo] = closed_at
     return out
 

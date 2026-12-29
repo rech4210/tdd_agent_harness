@@ -32,6 +32,7 @@ DEFAULT_TTL_SECONDS = 5.0
 _PROBE_TIMEOUT_SECONDS = 10.0
 _MAX_REPO_WALK_DEPTH = 8
 _BOARD_PRIMARY_PORT = 4747
+PROTECTED_BOARD_PORTS = frozenset(range(4747, 4752))
 
 _TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")
 
@@ -96,6 +97,22 @@ _DEV_PROCESS_KEYWORDS = (
 
 _WINDOWS_PATH_RE = re.compile(r"[A-Za-z]:[\\/][^\s\"'<>|*?,;]+")
 _POSIX_PATH_RE = re.compile(r"/(?:[^\s\"'<>|*?,;:]+)")
+_ZONE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_URL_IN_CMD_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+_CMD_SECRET_RE = re.compile(
+    r"(?i)(?:"
+    r"(?:--?(?:token|api[-_]?key|access[-_]?token|secret|password|passwd|auth)(?:=|\s+))(?:\"[^\"]*\"|'[^']*'|\S+)"
+    r"|\b(?:bearer|basic)\s+(?:\"[^\"]*\"|'[^']*'|\S+)"
+    r"|\b(?:api[_-]?key|access[_-]?token|secret[_-]?key|auth[_-]?token|password|passwd)=(?:\"[^\"]*\"|'[^']*'|\S+)"
+    r")"
+)
+_FIELD_SECRET_RE = re.compile(
+    r"(?i)(?:"
+    r"://|@|\?|#|="
+    r"|(?:^|\s)--?(?:token|api[-_]?key|access[-_]?token|secret|password|passwd|auth)\b"
+    r"|\b(?:bearer|basic)\s+\S+"
+    r")"
+)
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
 _CACHE_LOCK = threading.Lock()
@@ -124,18 +141,99 @@ def _is_disabled() -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
+def _normalize_port(raw: Any) -> int | None:
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if 1 <= raw <= 65535 else None
+    if isinstance(raw, str):
+        token = raw.strip()
+        if token and token.isdecimal():
+            val = int(token)
+            return val if 1 <= val <= 65535 else None
+    return None
+
+
 def _protected_ports_from_env() -> frozenset[int]:
     raw = os.environ.get("HARNESS_BOARD_PROTECTED_PORTS", "").strip()
     if not raw:
         return frozenset()
     out: set[int] = set()
     for part in raw.split(","):
-        token = part.strip()
-        if token.isdigit():
-            val = int(token)
-            if 1 <= val <= 65535:
-                out.add(val)
+        val = _normalize_port(part)
+        if val is not None:
+            out.add(val)
     return frozenset(out)
+
+
+def normalize_protected_ports(ports: Any) -> frozenset[int]:
+    """문자열·정수·공백 포함 포트 목록을 정규화된 frozenset[int] 로 변환한다."""
+    if ports is None:
+        return _protected_ports_from_env()
+    out: set[int] = set()
+    if isinstance(ports, (str, int)) and not isinstance(ports, bool):
+        items: Sequence[Any] = ports.split(",") if isinstance(ports, str) else [ports]
+    else:
+        items = list(ports)
+    for item in items:
+        val = _normalize_port(item)
+        if val is not None:
+            out.add(val)
+    return frozenset(out)
+
+
+def is_protected_port(port: Any, protected_ports: Any = None) -> bool:
+    """기본 현황판 포트(4747~4751) 또는 추가 보호 포트인지 판별한다."""
+    norm_port = _normalize_port(port)
+    if norm_port is None:
+        return False
+    if norm_port in PROTECTED_BOARD_PORTS:
+        return True
+    return norm_port in normalize_protected_ports(protected_ports)
+
+
+def _has_secret_marker(text: str) -> bool:
+    return bool(_FIELD_SECRET_RE.search(text))
+
+
+def _sanitize_addr(addr: Any) -> str:
+    raw = str(addr or "").strip().strip("[]")
+    if not raw or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F or ch in "/?#@\\=" for ch in raw):
+        return ""
+    if raw == "*" or raw.lower() == "localhost":
+        return raw
+    base, sep, zone = raw.partition("%")
+    if sep and (not zone or not _ZONE_ID_RE.fullmatch(zone)):
+        return ""
+    try:
+        ipaddress.ip_address(base)
+    except ValueError:
+        return ""
+    return raw
+
+
+def _sanitize_process(process: Any) -> str:
+    proc = str(process or "").strip()
+    if not proc:
+        return ""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in proc):
+        return ""
+    if _has_secret_marker(proc):
+        return ""
+    return proc
+
+
+def _scrub_secret_field(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if _has_secret_marker(value):
+        return None
+    return value
+
+
+def _scrub_cmdline_for_paths(cmdline: str) -> str:
+    cleaned = _URL_IN_CMD_RE.sub(" ", cmdline or "")
+    return _CMD_SECRET_RE.sub(" ", cleaned)
 
 
 def clear_cache() -> None:
@@ -208,7 +306,7 @@ def _has_python_module(tokens_low: list[str], module_name: str) -> bool:
 
 def infer_role(process: str, cmdline: str, port: int) -> tuple[str, bool]:
     """프로세스 이름과 명령줄 토큰을 바탕으로 (역할 설명, HTTP 여부) 를 추정한다."""
-    proc = (process or "").strip()
+    proc = _sanitize_process(process)
     proc_low = proc.lower()
     tokens = _tokenize_cmdline(cmdline)
     tokens_norm = [t.replace("\\", "/").lower() for t in tokens]
@@ -305,13 +403,14 @@ def extract_candidate_paths(cwd: str, exe: str, cmdline: str) -> list[Path]:
     if cwd:
         _add(cwd)
 
-    # 2) cmdline 내 파일/폴더 경로 (일반 프로젝트 경로를 가상환경 내부 경로보다 먼저)
+    # 2) cmdline 내 파일/폴더 경로 (URL·비밀 인자 제거 후, 일반 프로젝트 경로를 가상환경 내부 경로보다 먼저)
     cmd_paths: list[str] = []
     if cmdline:
+        scrubbed_cmd = _scrub_cmdline_for_paths(cmdline)
         for rx in (_WINDOWS_PATH_RE, _POSIX_PATH_RE):
-            for m in rx.finditer(cmdline):
+            for m in rx.finditer(scrubbed_cmd):
                 val = _strip_quotes(m.group(0))
-                if val.startswith("//") or "://" in val:
+                if val.startswith("//") or "://" in val or any(ch in val for ch in ("?", "#", "@")):
                     continue
                 cmd_paths.append(val)
     non_env = [cp for cp in cmd_paths if not _is_env_internal_path(Path(cp))]
@@ -393,9 +492,11 @@ def build_url(port: int, addr: str, bind_scope: str, is_http: bool) -> str | Non
     del bind_scope
     if not is_http or not (1 <= port <= 65535):
         return None
-    raw = (addr or "").strip().strip("[]")
-    host = raw.split("%", 1)[0].strip()
-    if not host or host in {"*", "0.0.0.0", "::", "0:0:0:0:0:0:0:0"}:
+    clean_addr = _sanitize_addr(addr)
+    if not clean_addr:
+        return None
+    host = clean_addr.split("%", 1)[0].strip()
+    if host in {"*", "0.0.0.0", "::", "0:0:0:0:0:0:0:0"}:
         host = "127.0.0.1"
     if ":" in host:
         return f"http://[{host}]:{port}/"
@@ -404,14 +505,14 @@ def build_url(port: int, addr: str, bind_scope: str, is_http: bool) -> str | Non
 
 def _is_protected_port(port: int, role: str, protected_ports: frozenset[int]) -> bool:
     del role
-    return port in protected_ports or port == _BOARD_PRIMARY_PORT
+    return is_protected_port(port, protected_ports)
 
 
 def sanitize_port_entry(
     raw: Mapping[str, Any],
     *,
     self_pid: int | None = None,
-    protected_ports: frozenset[int] = frozenset(),
+    protected_ports: Sequence[int | str] | frozenset[int | str] = frozenset(),
 ) -> dict[str, Any] | None:
     """allowlist 스키마로 정리된 포트 항목을 반환한다. `cmdline`/`exe`/`cwd` 는 절대 포함하지 않는다."""
     port_raw = raw.get("port")
@@ -419,8 +520,9 @@ def sanitize_port_entry(
         return None
     pid_raw = raw.get("pid")
     pid = int(pid_raw) if isinstance(pid_raw, int) and not isinstance(pid_raw, bool) and pid_raw >= 0 else 0
-    addr = str(raw.get("addr") or "127.0.0.1").strip()
-    process = str(raw.get("process") or "").strip()
+    raw_addr = raw.get("addr")
+    addr = _sanitize_addr(raw_addr) if raw_addr not in (None, "") else "127.0.0.1"
+    process = _sanitize_process(raw.get("process"))
     cmdline = str(raw.get("cmdline") or "")
     exe = str(raw.get("exe") or "")
     cwd = str(raw.get("cwd") or "")
@@ -428,9 +530,11 @@ def sanitize_port_entry(
     bind_scope = classify_bind_scope(addr)
     role, is_http = infer_role(process, cmdline, port_raw)
     repo, branch = resolve_repo_for_paths(extract_candidate_paths(cwd, exe, cmdline))
+    repo = _scrub_secret_field(repo)
+    branch = _scrub_secret_field(branch)
     url = build_url(port_raw, addr, bind_scope, is_http)
     is_self = bool(self_pid is not None and pid > 0 and pid == self_pid)
-    protected = _is_protected_port(port_raw, role, protected_ports)
+    protected = _is_protected_port(port_raw, role, normalize_protected_ports(protected_ports))
 
     return {
         "port": port_raw,
@@ -588,22 +692,32 @@ def _probe_posix_ss() -> list[dict[str, Any]]:
             continue
         addr, port = parsed_ep
         rest = " ".join(parts[4:])
-        pid_m = re.search(r"pid=(\d+)", rest)
-        name_m = re.search(r'\(\("([^"]+)"', rest)
-        pid = int(pid_m.group(1)) if pid_m else 0
-        process = name_m.group(1) if name_m else ""
-        cwd, exe, cmdline = _read_proc_posix_info(pid) if pid > 0 else ("", "", "")
-        out.append(
-            {
-                "port": port,
-                "addr": addr,
-                "pid": pid,
-                "process": process,
-                "exe": exe,
-                "cmdline": cmdline,
-                "cwd": cwd,
-            }
-        )
+        owners: list[tuple[int, str]] = []
+        seen_pids: set[int] = set()
+        u_idx = rest.find("users:(")
+        if u_idx >= 0:
+            users_part = rest[u_idx + len("users:("):]
+            for m in re.finditer(r'\("((?:[^"\\]|\\.)*)",\s*pid=(\d+)(?=[,)])', users_part):
+                p_name = m.group(1)
+                p_id = int(m.group(2))
+                if p_id > 0 and p_id not in seen_pids:
+                    seen_pids.add(p_id)
+                    owners.append((p_id, p_name))
+        if not owners:
+            owners.append((0, ""))
+        for pid, process in owners:
+            cwd, exe, cmdline = _read_proc_posix_info(pid) if pid > 0 else ("", "", "")
+            out.append(
+                {
+                    "port": port,
+                    "addr": addr,
+                    "pid": pid,
+                    "process": process,
+                    "exe": exe,
+                    "cmdline": cmdline,
+                    "cwd": cwd,
+                }
+            )
     return out
 
 
@@ -696,7 +810,7 @@ def read_ports(
     ttl_seconds: float = DEFAULT_TTL_SECONDS,
     include_system: bool = False,
     self_pid: int | None = None,
-    protected_ports: Sequence[int] | frozenset[int] | None = None,
+    protected_ports: Sequence[int | str] | frozenset[int | str] | None = None,
 ) -> dict[str, Any]:
     """로컬에서 열린 포트 요약을 반환한다 (allowlist · 5초 TTL 캐시 · 읽기 전용)."""
     now_dt = _coerce_now(now)
@@ -706,7 +820,7 @@ def read_ports(
     if _is_disabled():
         return {"updated_at": now_iso, "disabled": True, "ports": []}
 
-    prot = frozenset(protected_ports) if protected_ports is not None else _protected_ports_from_env()
+    prot = normalize_protected_ports(protected_ports)
     cache_key = (bool(include_system), self_pid, tuple(sorted(prot)))
     use_ttl = bool(use_cache and probe_fn is None)
 

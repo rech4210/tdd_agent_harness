@@ -5,10 +5,12 @@
 - 직전 실행 시간(<log-dir>/selftest-times.json) → 씨앗(harness/selftest_weights.json) 순 가중치로 무거운 것부터(LPT),
   모르는 새 파일은 가장 먼저
 - --shard K/N: root 씨앗 무게 기준 LPT 분할 중 K 번째 분할 실행 (1 <= K <= N <= 32, WO-H103)
+- --priority: test_priority 기반 3단계 우선순위 순서 실행 (누락 0, Tier 내 LPT 유지, --sequential 병용 시 workers=1 · 우선순위 순)
 - 기본은 끝까지 돌려 모든 실패를 보고(종료 1), --fail-fast 면 첫 실패 뒤 새 파일을 시작하지 않는다
 - 타임아웃 · Ctrl+C · fail-fast 정리는 프로세스 트리째(Windows Job Object, 그 밖 프로세스 그룹)
 사용: python harness/selftest_runner.py [--workers N] [--sequential] [--fail-fast] [--timeout S]
       [--log-dir DIR] [--root DIR] [--python EXE] [--only NAME ...] [--shard K/N]
+      [--priority] [--changed PATH ...] [--priority-history PATH]
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ SEED = HERE / "selftest_weights.json"
 TIMES = "selftest-times.json"
 IS_WIN = os.name == "nt"
 MAX_ENV_RETRIES = 5
+_PRIORITY_OUTCOME_MAP = {"OK": "pass", "ENV": "env", "FAIL": "fail", "TIMEOUT": "fail"}
 _LIVE_BOARD_TESTS = frozenset({
     "check_h251_live_board_cases",
     "check_h252_board_tokens_cases",
@@ -337,6 +340,384 @@ def default_log_dir(root: Path) -> Path:
     return Path(tempfile.gettempdir()) / f"agent-harness-selftest-{root_hash}"
 
 
+def _norm_file_key(p: Path) -> tuple[str, str]:
+    """(정규화된 부모 디렉터리, 정규화된 파일명) 튜플을 반환한다."""
+    return (
+        os.path.normcase(os.path.realpath(os.path.dirname(str(p)))),
+        os.path.normcase(os.path.basename(str(p))),
+    )
+
+
+def _make_runner_output_filter(
+    root: Path,
+    *,
+    hist_path: Path | None = None,
+    lock_path: Path | None = None,
+    log_dir: Path | None = None,
+    known_stems=(),
+):
+    """러너 관리 산출물만 정확히 제외하는 술어 is_excluded(rel, *, tracked=False) 를 만든다.
+
+    - tracked/untracked 공통: hist_path 및 lock_path 정확 일치만 제외.
+    - untracked 전용: __pycache__/*.pyc, 이력 원자적 임시파일(.<name>.*.tmp),
+      log_dir 직하위의 selftest-times.json 및 알려진 테스트 stem 의 .out / .retry.out 만 제외.
+    """
+    root_real = os.path.realpath(str(root))
+    exact_files: set[tuple[str, str]] = set()
+    for p in (hist_path, lock_path):
+        if p is not None:
+            exact_files.add(_norm_file_key(p))
+
+    hist_tmp_spec: tuple[str, str, str] | None = None
+    if hist_path is not None:
+        hist_parent_norm, hist_leaf_norm = _norm_file_key(hist_path)
+        hist_tmp_spec = (hist_parent_norm, f".{hist_leaf_norm}.", os.path.normcase(".tmp"))
+
+    log_dir_norm = os.path.normcase(os.path.realpath(str(log_dir))) if log_dir is not None else None
+    log_dir_leaves: set[str] = {os.path.normcase(TIMES)}
+    for s in known_stems:
+        log_dir_leaves.add(os.path.normcase(f"{s}.out"))
+        log_dir_leaves.add(os.path.normcase(f"{s}.retry.out"))
+
+    def is_excluded(rel: str, *, tracked: bool = False) -> bool:
+        norm_rel = rel.replace("\\", "/")
+        while norm_rel.startswith("./"):
+            norm_rel = norm_rel[2:]
+        if not norm_rel:
+            return False
+        cand_parent_norm, cand_leaf_norm = _norm_file_key(Path(os.path.join(root_real, norm_rel)))
+        if (cand_parent_norm, cand_leaf_norm) in exact_files:
+            return True
+        if tracked:
+            return False
+        parts = [s for s in norm_rel.split("/") if s]
+        if "__pycache__" in parts[:-1] or norm_rel.lower().endswith(".pyc"):
+            return True
+        if hist_tmp_spec is not None:
+            hist_parent_norm, tmp_prefix, tmp_suffix = hist_tmp_spec
+            if (
+                cand_parent_norm == hist_parent_norm
+                and cand_leaf_norm.startswith(tmp_prefix)
+                and cand_leaf_norm.endswith(tmp_suffix)
+                and len(cand_leaf_norm) > len(tmp_prefix) + len(tmp_suffix)
+            ):
+                return True
+        if log_dir_norm is not None and cand_parent_norm == log_dir_norm and cand_leaf_norm in log_dir_leaves:
+            return True
+        return False
+
+    return is_excluded
+
+
+def _list_filtered_repo_changes(root: Path, is_excluded=None) -> tuple[bool, list[str], bool, bool, list[str]]:
+    """git diff --name-only -z --no-renames HEAD 와 미추적(무시 제외) 파일 목록을 필터링해 반환한다."""
+    tracked_ok = False
+    tracked_excluded_any = False
+    untracked_ok = False
+    tracked: list[str] = []
+    untracked: list[str] = []
+
+    def _parse_nul(stdout: str, *, is_tracked: bool) -> tuple[list[str], bool]:
+        seen: set[str] = set()
+        out: list[str] = []
+        excluded_any = False
+        for raw in stdout.split("\0"):
+            if not raw:
+                continue
+            norm = raw.replace("\\", "/")
+            while norm.startswith("./"):
+                norm = norm[2:]
+            if not norm:
+                continue
+            if is_excluded is not None and is_excluded(norm, tracked=is_tracked):
+                excluded_any = True
+                continue
+            if norm not in seen:
+                seen.add(norm)
+                out.append(norm)
+        out.sort()
+        return out, excluded_any
+
+    try:
+        r_diff = subprocess.run(
+            ["git", "-C", str(root), "diff", "--name-only", "-z", "--no-renames", "HEAD"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        if r_diff.returncode == 0:
+            tracked_ok = True
+            tracked, tracked_excluded_any = _parse_nul(r_diff.stdout, is_tracked=True)
+        r_untracked = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard", "-z"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        if r_untracked.returncode == 0:
+            untracked_ok = True
+            untracked, _ = _parse_nul(r_untracked.stdout, is_tracked=False)
+    except Exception:
+        return False, [], False, False, []
+    return tracked_ok, tracked, tracked_excluded_any, untracked_ok, untracked
+
+
+def _detect_changed_files(root: Path, *, is_excluded=None) -> list[str]:
+    """git diff --name-only -z --no-renames HEAD 와 미추적(무시 제외) 파일 목록을 필터링해 반환한다. 실패 시 []."""
+    tracked_ok, tracked, _, untracked_ok, untracked = _list_filtered_repo_changes(root, is_excluded)
+    if not tracked_ok and not untracked_ok:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for p in (*(tracked if tracked_ok else ()), *(untracked if untracked_ok else ())):
+        if p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out
+
+
+def _validate_history_file(hist_path: Path, tp) -> bool:
+    """기존 우선순위 이력 파일이 손상되었거나 비-이력 파일/디렉터리이면 경고 후 False 를 반환한다 (원본 덮어쓰기 방지)."""
+    if not hist_path.exists():
+        return True
+    if hist_path.is_dir():
+        print(f"경고: 우선순위 이력 경로가 디렉터리임 — 빈 이력으로 진행(기록 생략): {hist_path}", file=sys.stderr)
+        return False
+    try:
+        raw = json.loads(hist_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as ex:
+        print(f"경고: 우선순위 이력 파일 손상 — 빈 이력으로 진행(원본 보존, 기록 생략): {hist_path} ({ex})", file=sys.stderr)
+        return False
+    errs = tp.validate_history_data(raw)
+    if errs:
+        print(
+            f"경고: 우선순위 이력 파일 형식 오류 — 빈 이력으로 진행(원본 보존, 기록 생략): {hist_path} ({errs[0]})",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+def _hash_untracked_files(root: Path, untracked_paths: list[str]) -> str:
+    """미추적(무시 제외) 파일의 경로와 내용 해시를 직렬화한다."""
+    parts: list[str] = []
+    for rel in sorted(p for p in untracked_paths if p):
+        full = root / rel
+        try:
+            if full.is_symlink():
+                parts.append(f"{rel}\0symlink\0{os.readlink(full)}")
+            elif full.is_file():
+                h = hashlib.sha256()
+                with open(full, "rb") as fh:
+                    for chunk in iter(lambda: fh.read(65536), b""):
+                        h.update(chunk)
+                parts.append(f"{rel}\0file\0{h.hexdigest()}")
+            else:
+                parts.append(f"{rel}\0other")
+        except OSError:
+            parts.append(f"{rel}\0unreadable")
+    return "\n".join(parts)
+
+
+def _priority_state_key(
+    root: Path,
+    head_sha: str | None,
+    *,
+    is_excluded=None,
+) -> tuple[str, str]:
+    """(commit_sha, dirty_fp) 를 안전하게 산출한다. 추적 diff · 미추적 내용 해시를 포함하며 러너 산출물은 제외한다."""
+    sha = head_sha or ""
+    if not sha:
+        try:
+            r_head = subprocess.run(
+                ["git", "-C", str(root), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+            if r_head.returncode == 0:
+                sha = r_head.stdout.strip()
+        except Exception:
+            sha = ""
+    if not sha:
+        sha = "unknown"
+
+    dirty_fp = "unknown"
+    tracked_ok, tracked, tracked_excluded_any, untracked_ok, untracked = _list_filtered_repo_changes(root, is_excluded)
+    if tracked_ok and untracked_ok:
+        diff_ok = True
+        diff_parts: list[str] = []
+        if tracked:
+            if not tracked_excluded_any:
+                try:
+                    r_full = subprocess.run(
+                        ["git", "-C", str(root), "diff", "--no-renames", "HEAD"],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=30,
+                    )
+                except Exception:
+                    diff_ok = False
+                else:
+                    if r_full.returncode != 0:
+                        diff_ok = False
+                    else:
+                        diff_parts.append(r_full.stdout)
+            else:
+                max_chars = 8000
+                max_items = 100
+                chunks: list[list[str]] = []
+                cur_chunk: list[str] = []
+                cur_chars = 0
+                for p in tracked:
+                    p_cost = len(p) + 4
+                    if cur_chunk and (len(cur_chunk) >= max_items or cur_chars + p_cost > max_chars):
+                        chunks.append(cur_chunk)
+                        cur_chunk = []
+                        cur_chars = 0
+                    cur_chunk.append(p)
+                    cur_chars += p_cost
+                if cur_chunk:
+                    chunks.append(cur_chunk)
+                for chunk in chunks:
+                    try:
+                        r_chunk = subprocess.run(
+                            ["git", "-C", str(root), "diff", "--no-renames", "HEAD", "--", *chunk],
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=30,
+                        )
+                    except Exception:
+                        diff_ok = False
+                        break
+                    if r_chunk.returncode != 0:
+                        diff_ok = False
+                        break
+                    diff_parts.append(r_chunk.stdout)
+        if diff_ok:
+            diff_out = "".join(diff_parts)
+            if not diff_out and not untracked:
+                dirty_fp = "clean"
+            else:
+                untracked_sig = _hash_untracked_files(root, untracked)
+                payload = diff_out + "\n--untracked--\n" + untracked_sig
+                dirty_fp = hashlib.sha256(payload.encode("utf-8", errors="replace")).hexdigest()[:12]
+    return sha, dirty_fp
+
+
+def _order_by_priority(
+    files: list[Path],
+    weights: dict[str, float],
+    hist_path: Path,
+    changed_files: list[str],
+    tp,
+) -> tuple[list[Path], int, int, int, bool]:
+    """files 를 test_priority 3단계(T1/T2/T3)로 나누고 각 티어 내부는 LPT(가중치 내림차순, 이름 오름차순)로 정렬한다.
+    어떤 파일도 누락하거나 중복하지 않는다. 반환값 마지막 bool 은 이력 기록 허용 여부.
+    """
+    tier1_raw: set[str] = set()
+    tier2_raw: set[str] = set()
+    history_ok = _validate_history_file(hist_path, tp)
+    if history_ok:
+        try:
+            plan = tp.compute_priority_plan(hist_path, changed_files=changed_files)
+            tier1_raw = {str(x).replace("\\", "/") for x in plan.get("tier1_ids", [])}
+            tier2_raw = {str(x).replace("\\", "/") for x in plan.get("tier2_ids", [])}
+        except Exception as ex:
+            history_ok = False
+            print(
+                f"경고: 우선순위 계획 계산 실패 — 변경 파일 매칭 및 LPT 로 진행(원본 보존, 기록 생략): {hist_path} ({ex})",
+                file=sys.stderr,
+            )
+
+    changed_tokens = tp._prepare_changed_tokens(changed_files)
+    t1: list[Path] = []
+    t2: list[Path] = []
+    t3: list[Path] = []
+    for f in files:
+        rel_id = f"harness/selftest/{f.name}"
+        stem_id = f.stem
+        if rel_id in tier1_raw or stem_id in tier1_raw or tp._matches_changed_files(rel_id, changed_tokens):
+            t1.append(f)
+        elif rel_id in tier2_raw or stem_id in tier2_raw:
+            t2.append(f)
+        else:
+            t3.append(f)
+
+    def lpt_key(f: Path) -> tuple[float, str]:
+        return (-weights.get(f.stem, float("inf")), f.stem)
+
+    t1.sort(key=lpt_key)
+    t2.sort(key=lpt_key)
+    t3.sort(key=lpt_key)
+    return [*t1, *t2, *t3], len(t1), len(t2), len(t3), history_ok
+
+
+def _record_priority_results(
+    hist_path: Path,
+    results: list[dict],
+    *,
+    root: Path,
+    head_sha: str | None,
+    tp,
+    writable: bool,
+    log_dir: Path | None = None,
+    state_key: tuple[str, str] | None = None,
+    is_excluded=None,
+    known_stems=(),
+) -> None:
+    """실행 완료된(KILLED 제외) 결과를 우선순위 이력에 fail-safe 로 기록한다. 기존 비-이력/손상 파일은 덮어쓰지 않는다."""
+    if not writable:
+        return
+    recorded: dict[str, dict[str, object]] = {}
+    for r in results:
+        outcome = _PRIORITY_OUTCOME_MAP.get(str(r.get("status") or ""))
+        if outcome is None:
+            continue
+        name = r.get("name")
+        if not name:
+            continue
+        recorded[f"harness/selftest/{name}.py"] = {
+            "outcome": outcome,
+            "seconds": float(r.get("seconds") or 0.0),
+        }
+    if not recorded:
+        return
+    if state_key is not None:
+        commit_sha, dirty_fp = state_key
+    else:
+        filt = is_excluded
+        if filt is None:
+            lock_path = hist_path.with_name(f"{hist_path.name}.lock")
+            filt = _make_runner_output_filter(
+                root,
+                hist_path=hist_path,
+                lock_path=lock_path,
+                log_dir=log_dir,
+                known_stems=known_stems,
+            )
+        commit_sha, dirty_fp = _priority_state_key(root, head_sha, is_excluded=filt)
+    try:
+        tp.record_run(
+            hist_path,
+            commit_sha=commit_sha,
+            dirty_fp=dirty_fp,
+            tests=recorded,
+        )
+    except Exception as ex:
+        print(f"경고: 우선순위 이력 기록 실패: {hist_path} ({ex})", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     textio.configure_stdio()
     ap = argparse.ArgumentParser(description="하네스 selftest 병렬 러너 (WO-H95)")
@@ -349,6 +730,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--python", default=sys.executable)
     ap.add_argument("--only", nargs="+", default=None, help="파일 이름(확장자 없이)으로 좁힘")
     ap.add_argument("--shard", default=None, help="기계 간 분할 K/N (1 <= K <= N <= 32)")
+    ap.add_argument("--priority", action="store_true", help="test_priority 기반 3단계 우선순위 순서 실행 (누락 0, --sequential 병용 시 workers=1 · 우선순위 순)")
+    ap.add_argument("--changed", action="append", default=None, metavar="PATH", help="Tier 1 매칭용 변경 파일 경로 (반복 가능, 생략 시 git 자동 감지)")
+    ap.add_argument("--priority-history", default=None, metavar="PATH", help="우선순위 이력 JSON 경로 (기본: test_priority.default_history_path(root))")
     ap.add_argument("--wo", default=None, help="작업 ID (지정 시 직접 selftest 실행 관측)")
     a = ap.parse_args(argv)
     if not 1 <= a.workers <= 32:
@@ -400,6 +784,7 @@ def main(argv: list[str] | None = None) -> int:
                 head_sha = sha
 
     files = sorted((root / "harness" / "selftest").glob("check_*.py"))
+    all_test_stems = frozenset(f.stem for f in files)
     if a.only:
         names = {f.stem for f in files}
         missing = [n for n in a.only if n not in names]
@@ -444,7 +829,43 @@ def main(argv: list[str] | None = None) -> int:
         child_tmp = Path(tempfile.mkdtemp(prefix="selftest-run-")).resolve()
 
         workers = 1 if a.sequential else a.workers
-        if a.sequential:
+        priority_hist_path: Path | None = None
+        priority_tp = None
+        priority_history_writable = False
+        priority_state_key: tuple[str, str] | None = None
+        priority_output_filter = None
+        if a.priority:
+            import test_priority as priority_tp  # lazy import: keep standalone export runner independent
+
+            priority_hist_path = (
+                Path(a.priority_history).resolve()
+                if a.priority_history is not None
+                else priority_tp.default_history_path(root)
+            )
+            priority_lock_path = priority_hist_path.with_name(f"{priority_hist_path.name}.lock")
+            priority_output_filter = _make_runner_output_filter(
+                root,
+                hist_path=priority_hist_path,
+                lock_path=priority_lock_path,
+                log_dir=log_dir,
+                known_stems=all_test_stems,
+            )
+            priority_state_key = _priority_state_key(
+                root,
+                head_sha,
+                is_excluded=priority_output_filter,
+            )
+            changed_files = (
+                list(a.changed)
+                if a.changed is not None
+                else _detect_changed_files(root, is_excluded=priority_output_filter)
+            )
+            w = load_weights(log_dir)
+            queue, n1, n2, n3, priority_history_writable = _order_by_priority(
+                files, w, priority_hist_path, changed_files, priority_tp
+            )
+            print(f"priority: T1={n1} T2={n2} T3={n3} (changed={len(changed_files)})", flush=True)
+        elif a.sequential:
             queue = list(files)
         else:
             w = load_weights(log_dir)
@@ -646,6 +1067,20 @@ def main(argv: list[str] | None = None) -> int:
                   flush=True)
 
         exit_code = 0 if (ok == n and not stop and completed) else 1
+
+        if priority_hist_path is not None and priority_tp is not None:
+            _record_priority_results(
+                priority_hist_path,
+                results,
+                root=root,
+                head_sha=head_sha,
+                tp=priority_tp,
+                writable=priority_history_writable,
+                log_dir=log_dir,
+                state_key=priority_state_key,
+                is_excluded=priority_output_filter,
+                known_stems=all_test_stems,
+            )
 
         if a.wo is not None:
             import uuid

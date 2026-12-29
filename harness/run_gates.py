@@ -42,10 +42,14 @@ try:
     import test_priority
 except Exception:  # 우선순위 기록 · 계획은 실패해도 판정을 막지 않는다 (WO-H291)
     test_priority = None  # type: ignore[assignment]
+try:
+    import mutation_summary
+except Exception:  # 생존 변이 유형 요약 실패가 판정을 막지 않는다 (WO-H318)
+    mutation_summary = None  # type: ignore[assignment]
 from events import current_base_tag_record, log_event, now_utc, read_events, review_scope, wo_test_lock_indices
 from evidence import check_dirty
 from arch import check_architecture
-from paths import ARCHITECTURE, GATES, ROOT, SLICES, cache_root
+from paths import ARCHITECTURE, GATES, ROOT, SLICES, cache_root, is_cache_excluded_doc
 from test_meaning import (
     _norm_nodeid_base,
     build_report as build_per_test_report,
@@ -87,6 +91,7 @@ LAST_G6_REUSE: str | None = None
 LAST_G6_INCREMENTAL: dict | None = None
 LAST_G6_SURVIVED_RECORDS: list[dict] | None = None
 LAST_G6_SURVIVED_SUMMARY: dict | None = None
+LAST_MUTATION_SURVIVED_SUMMARY: dict | None = None
 LAST_G6_COST_DIAGNOSTICS: dict | None = None
 LAST_RUN_ENV_ERROR: bool = False
 
@@ -980,10 +985,24 @@ def _compute_g6_cache_key(gate: dict) -> tuple[str | None, str | None]:
             if not _is_reports_path(fpath) and (tag in ("S", "s") or tag.islower()):
                 return None, None
 
+    inject_cfg = gate.get("inject_tool_config")
+    isolated = bool(isinstance(inject_cfg, dict) and inject_cfg)
+
+    def _call_unexp(fn):
+        try:
+            sig = inspect.signature(fn)
+            if "isolated" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                return fn(ROOT, isolated=isolated)
+        except (TypeError, ValueError):
+            pass
+        return fn(ROOT)
+
     unexp_fn = getattr(ADAPTER, "has_unexpected_ignored_files", None)
     if callable(unexp_fn):
         try:
-            unexp_res = unexp_fn(ROOT)
+            unexp_res = _call_unexp(unexp_fn)
         except Exception as exc:
             return None, f"무시 파일 검사 실패 ({type(exc).__name__}: {exc})"
         if unexp_res is None:
@@ -993,7 +1012,7 @@ def _compute_g6_cache_key(gate: dict) -> tuple[str | None, str | None]:
             bad_ig = None
             if callable(find_fn):
                 try:
-                    bad_ig = find_fn(ROOT)
+                    bad_ig = _call_unexp(find_fn)
                 except Exception:
                     bad_ig = None
             if isinstance(bad_ig, str) and bad_ig.strip():
@@ -1056,7 +1075,7 @@ def _compute_g6_cache_key(gate: dict) -> tuple[str | None, str | None]:
         if len(hdr_parts) != 3:
             continue
         mode, _otype, obj_hash = hdr_parts
-        if _is_reports_path(path):
+        if _is_reports_path(path) or is_cache_excluded_doc(path):
             continue
         tree_entries.append((path, mode, obj_hash))
     tree_entries.sort()
@@ -1351,7 +1370,7 @@ def _classify_survived_mutants(
 def mutation_gate(gate: dict) -> tuple[bool, str]:
     global LAST_MUTATION, LAST_MUTATION_STAGING, LAST_G6_TIMEOUT_MUTANTS, LAST_G6_TIMEOUT_MUTANTS_TOTAL, LAST_G6_TIMEOUT_RECHECK
     global LAST_PER_TEST, LAST_ADMISSION, LAST_G6_ADMISSION, LAST_G6_REUSE, LAST_G6_INCREMENTAL
-    global LAST_G6_SURVIVED_RECORDS, LAST_G6_SURVIVED_SUMMARY, LAST_G6_COST_DIAGNOSTICS
+    global LAST_G6_SURVIVED_RECORDS, LAST_G6_SURVIVED_SUMMARY, LAST_MUTATION_SURVIVED_SUMMARY, LAST_G6_COST_DIAGNOSTICS
     LAST_MUTATION = None
     LAST_MUTATION_STAGING = None
     LAST_G6_TIMEOUT_MUTANTS = None
@@ -1363,6 +1382,7 @@ def mutation_gate(gate: dict) -> tuple[bool, str]:
     LAST_G6_INCREMENTAL = None
     LAST_G6_SURVIVED_RECORDS = None
     LAST_G6_SURVIVED_SUMMARY = None
+    LAST_MUTATION_SURVIVED_SUMMARY = None
     LAST_G6_COST_DIAGNOSTICS = None
     if gate.get("mutation_config_error"):
         return False, str(gate["mutation_config_error"])
@@ -1516,7 +1536,7 @@ def _mutation_gate_body(
 ) -> tuple[bool, str]:
     global LAST_MUTATION, LAST_MUTATION_STAGING, LAST_G6_TIMEOUT_MUTANTS, LAST_G6_TIMEOUT_MUTANTS_TOTAL, LAST_G6_TIMEOUT_RECHECK
     global LAST_PER_TEST, LAST_ADMISSION, LAST_G6_ADMISSION, LAST_G6_REUSE, LAST_G6_INCREMENTAL
-    global LAST_G6_SURVIVED_RECORDS, LAST_G6_SURVIVED_SUMMARY, LAST_G6_COST_DIAGNOSTICS, LAST_RUN_ENV_ERROR
+    global LAST_G6_SURVIVED_RECORDS, LAST_G6_SURVIVED_SUMMARY, LAST_MUTATION_SURVIVED_SUMMARY, LAST_G6_COST_DIAGNOSTICS, LAST_RUN_ENV_ERROR
     if run is _DEFAULT_RUN:
         gate["_run_full"] = run_capture_full
     else:
@@ -2071,6 +2091,14 @@ def _mutation_gate_body(
                 else []
             )
             if surv_records:
+                if mutation_summary is not None:
+                    try:
+                        cat_sum = mutation_summary.summarize_survived_mutants(surv_records)
+                        if isinstance(cat_sum, dict) and cat_sum.get("total", 0) > 0:
+                            LAST_MUTATION_SURVIVED_SUMMARY = cat_sum
+                            lines.extend(cat_sum.get("lines") or [])
+                    except Exception:
+                        LAST_MUTATION_SURVIVED_SUMMARY = None
                 runs_dir = (ledger_root(ROOT) / "reports" / "runs") if RUNS == ROOT / "reports" / "runs" else RUNS
                 prior_idx = _load_prior_survived_index(runs_dir)
                 new_items, seen_items = _classify_survived_mutants(surv_records, prior_idx)
@@ -2165,6 +2193,8 @@ def gate_result(gate: dict, passed, seconds: float, detail: str) -> dict:
         entry["survived_records"] = [dict(r) for r in LAST_G6_SURVIVED_RECORDS]
         if isinstance(LAST_G6_SURVIVED_SUMMARY, dict):
             entry["survived_summary"] = dict(LAST_G6_SURVIVED_SUMMARY)
+    if gate.get("kind") == "mutation" and isinstance(LAST_MUTATION_SURVIVED_SUMMARY, dict):
+        entry["survived_category_summary"] = copy.deepcopy(LAST_MUTATION_SURVIVED_SUMMARY)
     if gate.get("kind") == "mutation" and isinstance(LAST_PER_TEST, dict):
         entry["per_test"] = dict(LAST_PER_TEST)
     if gate.get("kind") == "mutation" and isinstance(LAST_G6_COST_DIAGNOSTICS, dict):
@@ -2468,6 +2498,8 @@ def _extract_warning_lines(detail: str) -> list[str]:
 
 
 def _main(live: dict) -> int:
+    global LAST_MUTATION_SURVIVED_SUMMARY
+    LAST_MUTATION_SURVIVED_SUMMARY = None
     for _stream in (sys.stdout, sys.stderr):
         if hasattr(_stream, "reconfigure"):
             try:
@@ -2844,6 +2876,7 @@ def _main(live: dict) -> int:
     LAST_G6_INCREMENTAL = None
     LAST_G6_SURVIVED_RECORDS = None
     LAST_G6_SURVIVED_SUMMARY = None
+    LAST_MUTATION_SURVIVED_SUMMARY = None
     LAST_G6_COST_DIAGNOSTICS = None
     LAST_RUN_ENV_ERROR = False
     start_warnings: list[str] = []
@@ -2872,6 +2905,7 @@ def _main(live: dict) -> int:
         LAST_ADMISSION = None
         LAST_G6_SURVIVED_RECORDS = None
         LAST_G6_SURVIVED_SUMMARY = None
+        LAST_MUTATION_SURVIVED_SUMMARY = None
         LAST_G6_COST_DIAGNOSTICS = None
         if gate["id"] == "G0":
             # WO-H197 r1 F04: 피드백 모드도 지난 G0 보고서를 지운다 — 이번 G0 가 쓰지 않았으면 읽을 것이 없어야 한다

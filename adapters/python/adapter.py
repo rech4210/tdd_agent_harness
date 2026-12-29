@@ -44,6 +44,7 @@ import os
 import posixpath
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import textwrap
@@ -53,11 +54,37 @@ import uuid
 from pathlib import Path
 
 try:
-    from harness.paths import cache_root as _cache_root
+    from harness.paths import (
+        CACHE_EXCLUDED_DOC_PATHS as _CACHE_EXCLUDED_DOC_PATHS,
+        CACHE_EXCLUDED_DOC_PREFIXES as _CACHE_EXCLUDED_DOC_PREFIXES,
+        cache_root as _cache_root,
+        is_cache_excluded_doc as _is_cache_excluded_doc,
+    )
 except ImportError:
     try:
-        from paths import cache_root as _cache_root
+        from paths import (
+            CACHE_EXCLUDED_DOC_PATHS as _CACHE_EXCLUDED_DOC_PATHS,
+            CACHE_EXCLUDED_DOC_PREFIXES as _CACHE_EXCLUDED_DOC_PREFIXES,
+            cache_root as _cache_root,
+            is_cache_excluded_doc as _is_cache_excluded_doc,
+        )
     except ImportError:
+        _CACHE_EXCLUDED_DOC_PATHS = frozenset({
+            "config/test_lock.json",
+            "docs/HANDOFF.md",
+            "docs/DECISIONS.md",
+        })
+        _CACHE_EXCLUDED_DOC_PREFIXES = ("work_orders/", "specs/")
+
+        def _is_cache_excluded_doc(rel: str) -> bool:
+            """변이 캐시 키에서 제외하는 비실행 운영 문서 여부 (Core paths.is_cache_excluded_doc 와 동일 규칙)."""
+            norm = posixpath.normpath(rel.replace("\\", "/"))
+            if norm.startswith("./"):
+                norm = norm[2:]
+            if norm in _CACHE_EXCLUDED_DOC_PATHS:
+                return True
+            return norm.endswith(".md") and any(norm.startswith(p) for p in _CACHE_EXCLUDED_DOC_PREFIXES)
+
         def _cache_root(root: Path | None = None) -> Path:
             """작업 트리 밖의 하네스 캐시 루트를 반환한다 (Core paths.cache_root 와 동일 규칙, WO-H214 R2-2)."""
             base = (root if root is not None else ROOT).resolve()
@@ -762,15 +789,27 @@ _WORKDIR_SKIP_TOP = frozenset({
     ".mypy_cache",
     ".jobs",
 })
+_WORKDIR_SKIP_TOP_DIRS = frozenset({"dist", "build"})
 
 
-def _is_workdir_skip_top(name: str, *, is_dir: bool = False) -> bool:
+def _is_workdir_skip_top(
+    name: str,
+    *,
+    is_dir: bool = False,
+    is_symlink: bool = False,
+    include_build_logs: bool = False,
+) -> bool:
     if name in _WORKDIR_SKIP_TOP:
         return True
-    if is_dir and name.endswith(".egg-info"):
+    if is_dir and not is_symlink and name.endswith(".egg-info"):
         return True
     if not is_dir and (name == ".coverage" or name.startswith(".coverage.")):
         return True
+    if include_build_logs and not is_symlink:
+        if is_dir and name in _WORKDIR_SKIP_TOP_DIRS:
+            return True
+        if not is_dir and name.endswith(".log"):
+            return True
     return False
 
 
@@ -930,8 +969,14 @@ def _prepare_injected_workdir(gate: dict) -> Path:
     work_root.mkdir(parents=True, exist_ok=True)
 
     for entry in ROOT.iterdir():
-        entry_real_dir = entry.is_dir() and not entry.is_symlink()
-        if _is_workdir_skip_top(entry.name, is_dir=entry_real_dir):
+        entry_is_symlink = entry.is_symlink()
+        entry_real_dir = entry.is_dir() and not entry_is_symlink
+        if _is_workdir_skip_top(
+            entry.name,
+            is_dir=entry_real_dir,
+            is_symlink=entry_is_symlink,
+            include_build_logs=True,
+        ):
             continue
         dst = work_root / entry.name
         if entry.is_symlink():
@@ -1544,15 +1589,13 @@ def check_assertionless_tests(
 
 
 _INC_CACHE_SCHEMA = 4
-_INC_NON_TEST_EXCLUDED_PATHS = frozenset({"config/test_lock.json", "docs/HANDOFF.md"})
-_INC_NON_EXEC_DOC_PREFIXES = ("work_orders/", "specs/")
+_INC_NON_TEST_EXCLUDED_PATHS = _CACHE_EXCLUDED_DOC_PATHS
+_INC_NON_EXEC_DOC_PREFIXES = _CACHE_EXCLUDED_DOC_PREFIXES
 _WSL_INFRA_LINE_RE = re.compile(r"(?m)^(?:Error code:\s*)?Wsl/(?:Service|RegisterDistribution)/")
 
 
 def _is_inc_non_test_excluded(norm_p: str) -> bool:
-    if norm_p in _INC_NON_TEST_EXCLUDED_PATHS:
-        return True
-    return norm_p.endswith(".md") and any(norm_p.startswith(p) for p in _INC_NON_EXEC_DOC_PREFIXES)
+    return _is_cache_excluded_doc(norm_p)
 
 
 def _is_wsl_vm_infra_error(exit_code: int, output: str) -> bool:
@@ -1591,8 +1634,8 @@ def _is_inc_test_file(rel: str) -> bool:
     return base.startswith("test_") and base.endswith(".py")
 
 
-def find_unexpected_ignored_file(root: Path | None = None) -> str | None:
-    """격리 사본(_prepare_injected_workdir)에 복사될 수 있는 첫 비-캐시 git 무시 파일 경로. 없으면 '', git 오류 시 None."""
+def find_unexpected_ignored_file(root: Path | None = None, *, isolated: bool = False) -> str | None:
+    """격리 사본(_prepare_injected_workdir)에 복사되거나 비격리 실행(ROOT 직접)에서 보이는 첫 비-캐시 git 무시 파일 경로. 없으면 '', git 오류 시 None."""
     base = root if root is not None else ROOT
     try:
         p_ign = subprocess.run(
@@ -1616,7 +1659,23 @@ def find_unexpected_ignored_file(root: Path | None = None) -> str | None:
             continue
         # S3-1: _prepare_injected_workdir 와 동일하게 최상위(parts[0])는 _is_workdir_skip_top 으로 판정하고,
         # 하위 경로(parts[1:])는 copytree(_WORKDIR_IGNORE_NAMES, 대소문자 구분) 규칙만 제외한다.
-        if _is_workdir_skip_top(parts[0], is_dir=(len(parts) > 1)):
+        # dist/build/*.log 제외는 격리 사본(isolated=True)에서 심볼릭 링크가 아닌 실제 디렉터리/정규 파일에만 적용한다.
+        top_name = parts[0]
+        top_is_dir = len(parts) > 1
+        top_is_symlink = False
+        try:
+            top_st = os.lstat(base / top_name)
+            top_is_symlink = stat.S_ISLNK(top_st.st_mode)
+            if top_is_symlink:
+                top_is_dir = False
+        except OSError:
+            top_is_symlink = True
+        if _is_workdir_skip_top(
+            top_name,
+            is_dir=top_is_dir,
+            is_symlink=top_is_symlink,
+            include_build_logs=isolated,
+        ):
             continue
         if any(fnmatch.fnmatchcase(pt, pat) for pt in parts[1:] for pat in _WORKDIR_IGNORE_NAMES):
             continue
@@ -1624,13 +1683,17 @@ def find_unexpected_ignored_file(root: Path | None = None) -> str | None:
     return ""
 
 
-def has_unexpected_ignored_files(root: Path | None = None) -> bool | None:
-    """격리 사본(_prepare_injected_workdir)에 복사될 수 있는 비-캐시 git 무시 파일 존재 여부. git 오류 시 None (S3-1)."""
-    bad = find_unexpected_ignored_file(root)
+def has_unexpected_ignored_files(root: Path | None = None, *, isolated: bool = False) -> bool | None:
+    """격리 사본(_prepare_injected_workdir) 또는 비격리 실행(ROOT)의 비-캐시 git 무시 파일 존재 여부. git 오류 시 None (S3-1)."""
+    bad = find_unexpected_ignored_file(root, isolated=isolated)
     return None if bad is None else bool(bad)
 
 
-def _check_clean_git_for_inc_with_reason(root: Path) -> tuple[list[tuple[str, str, str]] | None, str | None]:
+def _check_clean_git_for_inc_with_reason(
+    root: Path,
+    *,
+    isolated: bool = False,
+) -> tuple[list[tuple[str, str, str]] | None, str | None]:
     """증분 캐시용으로 git 작업 트리가 깨끗한지 검사하고 (HEAD ls-tree 항목, 실패 사유)를 반환한다."""
     try:
         p = subprocess.run(
@@ -1685,7 +1748,7 @@ def _check_clean_git_for_inc_with_reason(root: Path) -> tuple[list[tuple[str, st
             if not _is_inc_reports_path(fpath) and (tag in ("S", "s") or tag.islower()):
                 return None, f"git 인덱스 예외 플래그: {fpath}"
 
-    bad_ig = find_unexpected_ignored_file(root)
+    bad_ig = find_unexpected_ignored_file(root, isolated=isolated)
     if bad_ig is None:
         return None, "무시 파일 검사 실패"
     if bad_ig:
@@ -1723,9 +1786,9 @@ def _check_clean_git_for_inc_with_reason(root: Path) -> tuple[list[tuple[str, st
     return entries, None
 
 
-def _check_clean_git_for_inc(root: Path) -> list[tuple[str, str, str]] | None:
+def _check_clean_git_for_inc(root: Path, *, isolated: bool = False) -> list[tuple[str, str, str]] | None:
     """증분 캐시용으로 git 작업 트리가 깨끗한지 검사하고 HEAD ls-tree 항목을 반환한다. 실패/dirty 시 None."""
-    return _check_clean_git_for_inc_with_reason(root)[0]
+    return _check_clean_git_for_inc_with_reason(root, isolated=isolated)[0]
 
 
 def _probe_python_runtime_id(
@@ -3248,7 +3311,7 @@ def run_mutation(gate: dict, run, env: dict[str, str]) -> dict:
         elif work_root == ROOT:
             inc_skip_reason = "비격리 실행(슬라이스 변이 설정 주입 없음)"
         else:
-            tree_entries, git_reason = _check_clean_git_for_inc_with_reason(ROOT)
+            tree_entries, git_reason = _check_clean_git_for_inc_with_reason(ROOT, isolated=True)
             if tree_entries is None:
                 inc_skip_reason = git_reason or "git 작업 트리 확인 실패"
             else:
