@@ -195,6 +195,9 @@ def next_base_tag_name(cur_tag: str, pattern_base: str) -> str:
     return f"{pattern_base}-2"
 
 
+# 기존 원장의 구형 외부 검토 경로 키 호환용 (새 기록은 "remote" 로 통일)
+LEGACY_REVIEW_ROUTE = "duet"
+
 # WO-H213 r2/r3: 맥락 계보 · 세션 ID 정규화 · 패스트트랙 예외 공통 판정
 FASTTRACK_PAIR = frozenset(("test_author", "implementer"))
 SESSION_PREFIX_MIN = 8

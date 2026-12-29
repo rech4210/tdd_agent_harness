@@ -7,12 +7,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -159,6 +161,296 @@ def main() -> int:
         case("L06 list 작업 큐 요약(상태 집계 · pickable · 진행 선점)",
              pq.returncode == 0 and "pickable 1 · blocked 1" in pq.stdout and "Q1 (codex, agy)" in pq.stdout
              and "Q1 (agy1 · AGY)" in pq.stdout, out(pq))
+
+        # --- WO-H279: scripts/lane.py run ---
+        fake_home = base / "fake_home"
+        fake_home.mkdir(parents=True, exist_ok=True)
+        sys.path.insert(0, str(ROOT / "harness"))
+        import board as _board
+
+        _STRIP_ENV = (
+            "HARNESS_PARENT_RUN", "HARNESS_LIVE_ROOT", "HARNESS_LIVE_SCOPE",
+            "HARNESS_LOCAL_LEDGER", "HARNESS_BOARD_NAMES", "HARNESS_BOARD_CLOSURES",
+            "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID",
+        )
+
+        def clean_env(home_dir: Path = fake_home, **extra: str) -> dict[str, str]:
+            env = {k: v for k, v in os.environ.items() if k not in _STRIP_ENV}
+            env["HOME"] = env["USERPROFILE"] = str(home_dir)
+            env.update(extra)
+            return env
+
+        def run_lane(cwd: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [PY, "-B", str(TOOL), *args], cwd=cwd, env=clean_env() if env is None else env,
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+
+        def live_file(repo: Path, home_dir: Path = fake_home) -> Path:
+            fp = hashlib.sha256(os.path.normcase(str(repo.resolve())).encode("utf-8", "replace")).hexdigest()[:16]
+            return home_dir / ".agent-harness" / "live" / fp / "runs.jsonl"
+
+        def read_live(path: Path) -> list[dict]:
+            return [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()] if path.is_file() else []
+
+        def norm_path(p: Path | str) -> str:
+            return os.path.normcase(str(Path(p).resolve()))
+
+        def read_board(repo: Path, **kw):
+            keys = ("HOME", "USERPROFILE", "HARNESS_LOCAL_LEDGER", "HARNESS_BOARD_NAMES", "HARNESS_BOARD_CLOSURES")
+            saved = {k: os.environ.get(k) for k in keys}
+            os.environ["HOME"] = os.environ["USERPROFILE"] = str(fake_home)
+            for k in keys[2:]:
+                os.environ.pop(k, None)
+            try:
+                return _board.read_state(repo, **kw)
+            finally:
+                for k, v in saved.items():
+                    os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+        worker_py = base / "virtual_worker.py"
+        worker_py.write_text(
+            "import json, os, pathlib, sys\n"
+            "info = {'cwd': os.getcwd(), 'argv': sys.argv[1:], 'parent': os.environ.get('HARNESS_PARENT_RUN'),\n"
+            "        'live_root': os.environ.get('HARNESS_LIVE_ROOT'), 'live_scope': os.environ.get('HARNESS_LIVE_SCOPE'),\n"
+            "        'codex_id': os.environ.get('CODEX_THREAD_ID')}\n"
+            "if os.environ.get('VW_INFO'):\n"
+            "    p = pathlib.Path(os.environ['VW_INFO']); tmp = p.with_suffix('.tmp')\n"
+            "    tmp.write_text(json.dumps(info, ensure_ascii=False), encoding='utf-8'); os.replace(tmp, p)\n"
+            "if os.environ.get('VW_TICK'):\n"
+            "    with open(os.environ['VW_TICK'], 'a', encoding='utf-8') as f: f.write('1\\n')\n"
+            "if os.environ.get('VW_WAIT_STDIN') == '1': sys.stdin.read()\n"
+            "if os.environ.get('VW_STDOUT'): print(os.environ['VW_STDOUT'], flush=True)\n"
+            "if os.environ.get('VW_STDERR'): print(os.environ['VW_STDERR'], file=sys.stderr, flush=True)\n"
+            "sys.exit(int(os.environ.get('VW_RC', '0')))\n",
+            encoding="utf-8",
+        )
+
+        # L07: worktree 실행 — 주 저장소 기록 · 진행 중 · 성공 · 자식 환경 · 원 인자(빈 인자/--root/이중 --) · 비밀 배제 · 원장 불변
+        r_run = make_repo(base, "r_run")
+        wt_run = base / "agent-harness-lane-agy8"
+        git(r_run, "worktree", "add", str(wt_run), "-b", "lane-agy8/h279-live")
+        sid_codex = "11111111-2222-4333-8444-555555555555"
+        sid_claude = "22222222-3333-4444-8555-666666666666"
+        lf_run = live_file(r_run)
+        info_wt = base / "wt_info.json"
+        child_pass_args = ["--wo", "CHILD-WO", "--root", "/ignored", "--help", "", "--", "sk-arg-secret-111"]
+        proc = subprocess.Popen(
+            [PY, "-B", str(TOOL), "run", "--root", str(wt_run), "--wo", "WO-H279", "--title", "작업 폴더 표시",
+             "--agent", "agy", "--model", "gemini-4-neon-xhigh", "--effort", "xhigh",
+             "--", PY, "-B", str(worker_py), *child_pass_args],
+            cwd=r_run, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace",
+            env=clean_env(CODEX_THREAD_ID=sid_codex, VW_INFO=str(info_wt), VW_WAIT_STDIN="1",
+                          VW_STDOUT="WORKER_OUT_OK sk-out-secret-222", VW_STDERR="WORKER_ERR_MSG sk-err-secret-333"),
+        )
+        mid_rows: list[dict] = []
+        mid_state: dict = {}
+        try:
+            deadline = time.monotonic() + 15.0
+            while not info_wt.is_file() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            if info_wt.is_file() and proc.poll() is None:
+                mid_rows = read_live(lf_run)
+                mid_state = read_board(r_run)
+            out_s, err_s = proc.communicate(input="", timeout=15)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+        rows7 = read_live(lf_run)
+        raw7 = lf_run.read_text(encoding="utf-8") if lf_run.is_file() else ""
+        info7 = json.loads(info_wt.read_text(encoding="utf-8")) if info_wt.is_file() else {}
+        proj_note = lf_run.parent / "project.json"
+        proj_root = json.loads(proj_note.read_text(encoding="utf-8")).get("root", "") if proj_note.is_file() else ""
+        mid_item = next((x for x in mid_state.get("items", []) if x["wo"] == "WO-H279"), {})
+        done_item = next((x for x in read_board(r_run).get("items", []) if x["wo"] == "WO-H279"), {})
+        l07_ok = (
+            proc.returncode == 0 and "WORKER_OUT_OK" in out_s
+            and len(mid_rows) == 1 and mid_rows[0].get("ev") == "start"
+            and {x["run"]: x["state"] for x in mid_state.get("runs", [])}.get(mid_rows[0]["run"]) == "running"
+            and mid_item.get("state") == "running" and mid_item.get("title") == "작업 폴더 표시"
+            and len(rows7) == 2
+            and all(rows7[0].get(k) == v for k, v in (
+                ("tool", "lane_worker"), ("role", "implementer"), ("wo", "WO-H279"), ("task", "작업 폴더 표시"),
+                ("agent", "agy"), ("model", "gemini-4-neon-xhigh"), ("effort", "xhigh"),
+                ("lead", {"tool": "codex", "id": sid_codex}),
+            ))
+            and (rows7[1].get("ev"), rows7[1].get("run"), rows7[1].get("status"), rows7[1].get("note"))
+            == ("end", rows7[0].get("run"), "ok", None)
+            and norm_path(info7.get("cwd", "")) == norm_path(wt_run)
+            and info7.get("parent") == rows7[0].get("run")
+            and norm_path(info7.get("live_root", "")) == norm_path(r_run)
+            and norm_path(info7.get("live_scope", "")) == norm_path(wt_run)
+            and info7.get("codex_id") == sid_codex and info7.get("argv") == child_pass_args
+            and norm_path(proj_root) == norm_path(r_run) and not live_file(wt_run).exists()
+            and done_item.get("state") == "idle"
+            and not (r_run / "reports").exists() and not (wt_run / "reports").exists()
+            and all(s not in raw7 for s in ("sk-arg-secret-111", "sk-out-secret-222", "sk-err-secret-333", "CHILD-WO", "WORKER_OUT_OK", "WORKER_ERR_MSG"))
+        )
+        case("L07 run worktree: 주 저장소 기록 · 진행 중 · 성공 · 자식 환경 · 원 인자 · 비밀 배제",
+             l07_ok, f"rc={proc.returncode} mid={len(mid_rows)} rows={len(rows7)} err={err_s.strip()}")
+
+        # L08: 기본 현재 폴더 · 선행 --root · 여러 모델 계열 · 정상/누락 이름 · 세션 분리/누락
+        p_claude = run_lane(r_run, "run", "--wo", "WO-H280", "--title", "클로드 작업", "--agent", "claude",
+                            "--model", "claude-opus-4-7", "--", PY, "-B", str(worker_py),
+                            env=clean_env(CLAUDE_CODE_SESSION_ID=sid_claude))
+        p_codex = run_lane(base, "--root", str(r_run), "run", "--wo", "WO-H281", "--agent", "codex",
+                           "--model", "gpt-5.4", "--", PY, "-B", str(worker_py))
+        starts8 = [x for x in read_live(lf_run) if x.get("ev") == "start"]
+        l08_ok = (
+            p_claude.returncode == 0 and p_codex.returncode == 0 and len(starts8) == 3
+            and (starts8[1].get("lead"), starts8[1].get("agent"), starts8[1].get("model"), starts8[1].get("effort"))
+            == ({"tool": "claude", "id": sid_claude}, "claude", "claude-opus-4-7", None)
+            and (starts8[2].get("lead"), starts8[2].get("agent"), starts8[2].get("task")) == (None, "codex", None)
+            and {i["wo"]: i["title"] for i in read_board(r_run)["items"]} == {"WO-H279": "작업 폴더 표시", "WO-H280": "클로드 작업", "WO-H281": None}
+            and {i["wo"]: i["title"] for i in read_board(r_run, session=sid_codex)["items"]} == {"WO-H279": "작업 폴더 표시"}
+            and {i["wo"]: i["title"] for i in read_board(r_run, session=sid_claude)["items"]} == {"WO-H280": "클로드 작업"}
+        )
+        case("L08 run 기본 현재 폴더 · 선행 --root · 여러 모델 계열 · 정상/누락 이름 · 세션 분리/누락",
+             l08_ok, out(p_claude) + " // " + out(p_codex))
+
+        # L09: 상대 경로 작업 폴더 기준 해석 · .cmd/.bat/연결 차단 · 사전 오류 · 명령/실행 실패 · 차단된 셸
+        rel_parent, rel_work = base / "rel_parent", base / "rel_work"
+        rel_parent.mkdir(); rel_work.mkdir()
+        batch_marker = base / "batch_ran.txt"
+        batch_body = "@echo bad > \"%EVIL_MARKER%\"\r\n@exit /b 0\r\n"
+        if os.name == "nt":
+            sys32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+            src_work = shutil.which("hostname.exe") or str(sys32 / "hostname.exe")
+            src_parent = shutil.which("whoami.exe") or str(sys32 / "whoami.exe")
+            shutil.copyfile(src_parent, rel_parent / "same_tool.exe")
+            shutil.copyfile(src_work, rel_work / "same_tool.exe")
+            shutil.copyfile(src_work, rel_parent / "only_parent.exe")
+            shutil.copyfile(src_work, rel_parent / "rel_batch.exe")
+            (rel_work / "rel_batch.cmd").write_text(batch_body, encoding="utf-8")
+            want_work = sh(base, src_work).stdout.strip()
+            want_parent = sh(base, src_parent).stdout.strip()
+            rel_same, rel_miss = "./same_tool.exe", "./only_parent.exe"
+        else:
+            for path, code in (
+                (rel_parent / "same_tool", f"#!{PY}\nimport sys; print('FROM_PARENT'); sys.exit(9)\n"),
+                (rel_work / "same_tool", f"#!{PY}\nimport sys; print('FROM_WORK'); sys.exit(0)\n"),
+                (rel_parent / "only_parent", f"#!{PY}\nimport sys; print('FROM_PARENT'); sys.exit(0)\n"),
+            ):
+                path.write_text(code, encoding="utf-8"); os.chmod(path, 0o755)
+            want_work, want_parent = "FROM_WORK", "FROM_PARENT"
+            rel_same, rel_miss = "./same_tool", "./only_parent"
+
+        p_rel_same = run_lane(rel_parent, "run", "--root", str(rel_work), "--wo", "WO-H279", "--agent", "agy", "--", rel_same)
+        p_rel_miss = run_lane(rel_parent, "run", "--root", str(rel_work), "--wo", "WO-H279", "--agent", "agy", "--", rel_miss,
+                              env=clean_env(PATH=f"{rel_parent}{os.pathsep}{os.environ.get('PATH', '')}"))
+        rel_rows = read_live(live_file(rel_work))
+        rel_batch_ok = True
+        if os.name == "nt":
+            p_rb = run_lane(rel_parent, "run", "--root", str(rel_work), "--agent", "agy", "--", "./rel_batch",
+                            env=clean_env(EVIL_MARKER=str(batch_marker)))
+            rel_batch_ok = p_rb.returncode != 0 and len(read_live(live_file(rel_work))) == len(rel_rows)
+
+        before9 = len(read_live(lf_run))
+        evil_cmd, evil_bat = base / "evil.cmd", base / "evil.bat"
+        for bp in (evil_cmd, evil_bat):
+            bp.write_text(batch_body, encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(bp, 0o755)
+        b_env = clean_env(EVIL_MARKER=str(batch_marker))
+        batch_checks = [
+            run_lane(r_run, "run", "--root", str(r_run), "--agent", "agy", "--", str(evil_cmd), env=b_env),
+            run_lane(r_run, "run", "--root", str(r_run), "--agent", "agy", "--", str(evil_bat), env=b_env),
+        ]
+        if os.name == "nt":
+            bin_dir = base / "batch_bin"; bin_dir.mkdir(exist_ok=True)
+            (bin_dir / "fakebatch.cmd").write_text(batch_body, encoding="utf-8")
+            batch_checks.append(run_lane(
+                r_run, "run", "--root", str(r_run), "--agent", "agy", "--", "fakebatch",
+                env=clean_env(EVIL_MARKER=str(batch_marker), PATH=f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+                              PATHEXT=os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD")),
+            ))
+        link_exe = base / ("link_tool.exe" if os.name == "nt" else "link_tool")
+        try:
+            os.symlink(evil_cmd, link_exe)
+        except OSError:
+            link_exe = None
+        if link_exe is not None:
+            batch_checks.append(run_lane(r_run, "run", "--root", str(r_run), "--agent", "agy", "--", str(link_exe), env=b_env))
+
+        pre_errs = [
+            run_lane(r_run, "run", "--root", str(r_run), "--wo", "WO-H279", "--", PY, "-B", str(worker_py)),
+            run_lane(r_run, "run", "--root", str(r_run), "--agent", "   ", "--", PY, "-B", str(worker_py)),
+            run_lane(r_run, "run", "--root", str(r_run), "--agent", "agy"),
+            run_lane(r_run, "run", "--root", str(r_run), "--agent", "agy", PY, "-B", str(worker_py)),
+            run_lane(r_run, "run", "--root", str(r_run), "--agent", "agy", "--"),
+            run_lane(r_run, "run", "--root", str(r_run), "--agent", "agy", "--", ""),
+            run_lane(r_run, "run", "--root", str(base / "missing_root"), "--agent", "agy", "--", PY, "-B", str(worker_py)),
+        ]
+        no_fake = len(read_live(lf_run)) == before9
+
+        p_cmd_fail = run_lane(r_run, "run", "--root", str(r_run), "--wo", "WO-H279", "--agent", "agy", "--", PY, "-B", str(worker_py),
+                              env=clean_env(VW_RC="7", VW_STDERR="SECRET-FAIL-999"))
+        p_exec_fail = run_lane(r_run, "run", "--root", str(r_run), "--wo", "WO-H279", "--agent", "agy", "--",
+                               "nonexistent-native-bin-h279", "sk-launch-secret-777")
+        p_noshell = run_lane(r_run, "run", "--root", str(r_run), "--wo", "WO-H279", "--agent", "agy", "--", PY, "-B", str(worker_py),
+                             env=clean_env(COMSPEC=str(base / "no_shell"), SHELL=str(base / "no_shell")))
+        rows9 = read_live(lf_run)[before9:]
+        raw9 = lf_run.read_text(encoding="utf-8")
+        l09_ok = (
+            want_work != want_parent
+            and p_rel_same.returncode == 0 and p_rel_same.stdout.strip() == want_work
+            and p_rel_miss.returncode == 127 and len(rel_rows) == 4
+            and (rel_rows[1].get("status"), rel_rows[3].get("status"), rel_rows[3].get("note")) == ("ok", "fail", "FileNotFoundError")
+            and rel_batch_ok and all(x.returncode != 0 for x in batch_checks + pre_errs)
+            and not batch_marker.exists() and no_fake
+            and p_cmd_fail.returncode == 7 and p_exec_fail.returncode == 127 and p_noshell.returncode == 0
+            and len(rows9) == 6
+            and (rows9[1].get("status"), rows9[1].get("note")) == ("fail", "exit 7")
+            and (rows9[3].get("status"), rows9[3].get("note")) == ("fail", "FileNotFoundError")
+            and (rows9[5].get("status"), rows9[5].get("note")) == ("ok", None)
+            and all(s not in raw9 for s in ("SECRET-FAIL-999", "sk-launch-secret-777"))
+            and "sk-launch-secret-777" not in p_exec_fail.stderr
+        )
+        case("L09 run 상대 경로 기준 · .cmd/.bat/연결 차단 · 사전 오류 · 명령/실행 실패 · 차단된 셸",
+             l09_ok, " // ".join(out(x) for x in [p_rel_same, p_rel_miss, p_cmd_fail, p_exec_fail, p_noshell]))
+
+        # L10: 중첩 부모 연결 · 기록 실패 시 워커 1회 실행 · 작업 폴더 가짜 live_runs.py 무시
+        before10 = len(read_live(lf_run))
+        p_nest = run_lane(
+            r_run, "run", "--root", str(wt_run), "--wo", "WO-H279", "--title", "바깥 실행", "--agent", "agy", "--",
+            PY, "-B", str(TOOL), "run", "--root", str(wt_run), "--wo", "WO-H279", "--agent", "codex", "--",
+            PY, "-B", str(worker_py), env=clean_env(CODEX_THREAD_ID=sid_codex),
+        )
+        nest_rows = read_live(lf_run)[before10:]
+
+        bad_home = base / "bad_home"
+        (bad_home / ".agent-harness").mkdir(parents=True, exist_ok=True)
+        (bad_home / ".agent-harness" / "live").write_text("file, not dir", encoding="utf-8")
+        tick_file = base / "log_fail_ticks.txt"
+        p_log_ok = run_lane(r_run, "run", "--root", str(r_run), "--wo", "WO-H279", "--agent", "agy", "--", PY, "-B", str(worker_py),
+                            env=clean_env(home_dir=bad_home, VW_RC="0", VW_STDOUT="STILL_RAN", VW_TICK=str(tick_file)))
+        p_log_fail = run_lane(r_run, "run", "--root", str(r_run), "--wo", "WO-H279", "--agent", "agy", "--", PY, "-B", str(worker_py),
+                              env=clean_env(home_dir=bad_home, VW_RC="5", VW_TICK=str(tick_file)))
+        ticks = tick_file.read_text(encoding="utf-8").splitlines() if tick_file.is_file() else []
+
+        decoy_dir = base / "decoy_work"
+        (decoy_dir / "harness").mkdir(parents=True, exist_ok=True)
+        decoy_marker = base / "decoy_loaded.txt"
+        decoy_code = f"import pathlib; pathlib.Path({str(decoy_marker)!r}).write_text('x', encoding='utf-8')\n"
+        (decoy_dir / "live_runs.py").write_text(decoy_code, encoding="utf-8")
+        (decoy_dir / "harness" / "live_runs.py").write_text(decoy_code, encoding="utf-8")
+        p_trust = run_lane(decoy_dir, "run", "--root", str(decoy_dir), "--wo", "WO-H282", "--title", "신뢰 모듈",
+                           "--agent", "agy", "--", PY, "-B", str(worker_py))
+        trust_rows = read_live(live_file(decoy_dir))
+        l10_ok = (
+            p_nest.returncode == 0 and len(nest_rows) == 4
+            and nest_rows[1].get("parent") == nest_rows[0].get("run")
+            and (nest_rows[2].get("status"), nest_rows[3].get("status")) == ("ok", "ok")
+            and p_log_ok.returncode == 0 and "STILL_RAN" in p_log_ok.stdout and "Traceback" not in p_log_ok.stderr
+            and p_log_fail.returncode == 5 and "Traceback" not in p_log_fail.stderr and len(ticks) == 2
+            and p_trust.returncode == 0 and not decoy_marker.exists()
+            and len(trust_rows) == 2 and (trust_rows[0].get("task"), trust_rows[1].get("status")) == ("신뢰 모듈", "ok")
+        )
+        case("L10 run 중첩 부모 연결 · 기록 실패 시 1회 실행 · 신뢰하는 live_runs 로드",
+             l10_ok, " // ".join(out(x) for x in [p_nest, p_log_ok, p_log_fail, p_trust]))
 
     finally:
         shutil.rmtree(base, ignore_errors=True)

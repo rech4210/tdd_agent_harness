@@ -10,7 +10,7 @@
   python harness/mark.py wait-end H3 --wo WO-AK01 --decisions 4                  # 직접 사람 승인 대기 끝 (실제 대기 측정)
   python harness/mark.py wait-end H3 --wo WO-AK01 --decisions 1 --delegated      # 위임 승인 한 줄 기록 (사람 대기 0)
   python harness/mark.py note "..." --wo WO-02         # 메모
-  python harness/mark.py review codex --round 1 --defects 2 --wo WO-02 [--role reviewer|adversary] [--head <커밋>] [--scope tests|impl] [--session <세션 ID>] [--parent <세션 ID>] [--from-status <status.json>] [--outside-files N] [--read-calls N] [--seconds S] [--index-used yes|no] [--tests ran|not_run|refused] [--route duet|local_cli|other]  # 검토 기록
+  python harness/mark.py review codex --round 1 --defects 2 --wo WO-02 [--role reviewer|adversary] [--head <커밋>] [--scope tests|impl] [--session <세션 ID>] [--parent <세션 ID>] [--from-status <status.json>] [--outside-files N] [--read-calls N] [--seconds S] [--index-used yes|no] [--tests ran|not_run|refused] [--route remote|local_cli|other]  # 검토 기록
   python harness/mark.py session --wo WO-02 --role test_author|implementer --value <세션 ID> [--parent <세션 ID>]  # 역할 세션 기록 (WO-H213)
   python harness/mark.py budget-extend "이유" --wo WO-02   # 예산 연장
   python harness/mark.py budget-stop "이유" --wo WO-02     # 예산 중단
@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from events import (
+    LEGACY_REVIEW_ROUTE,
     build_parent_map,
     default_base_tag,
     is_fasttrack_exempt,
@@ -297,7 +298,7 @@ def main() -> int:
     ap.add_argument("--seconds", type=float, default=None, help="검토 소요 초 (review 전용)")
     ap.add_argument("--index-used", default=None, help="참고 색인 파일 열람 여부 yes|no (review 전용)")
     ap.add_argument("--tests", default=None, help="검토 중 테스트 실행 여부 (ran|not_run|refused, review 전용)")
-    ap.add_argument("--route", default=None, help="검토 경로 (duet|local_cli|other, review 전용)")
+    ap.add_argument("--route", default=None, help="검토 경로 (remote|local_cli|other, review 전용)")
     ap.add_argument("--tier", default=None, help="티어 (T1|T2|T3)")
     ap.add_argument("--risk", default=None, help="위험도 (low|medium|high)")
     ap.add_argument("--basis", default=None, help="근거 (prospective|retrospective)")
@@ -675,8 +676,10 @@ def main() -> int:
         if args.tests is not None and args.tests not in ("ran", "not_run", "refused"):
             print(f"--tests는 ran, not_run, refused 중 하나여야 한다: {args.tests}")
             return 2
-        if args.route is not None and args.route not in ("duet", "local_cli", "other"):
-            print(f"--route는 duet, local_cli, other 중 하나여야 한다: {args.route}")
+        if args.route == LEGACY_REVIEW_ROUTE:
+            args.route = "remote"
+        if args.route is not None and args.route not in ("remote", "local_cli", "other"):
+            print(f"--route는 remote, local_cli, other 중 하나여야 한다: {args.route}")
             return 2
         if args.scope is not None and args.scope not in ("tests", "impl"):
             print(f"--scope는 tests 또는 impl 중 하나여야 한다: {args.scope}")
@@ -707,6 +710,7 @@ def main() -> int:
         st_seconds: float | None = None
         st_index_used: bool | None = None
         st_finished_at: str | None = None
+        st_head: str | None = None
         if args.from_status is not None:
             st_path = Path(args.from_status)
             try:
@@ -730,6 +734,24 @@ def main() -> int:
             if st_seconds is None:
                 st_seconds = _nonneg_float(st_doc.get("seconds"))
             st_finished_at = _valid_iso_ts(st_doc.get("finished_at"))
+            if review_head is None and st_doc.get("head_dirty") is False:
+                raw_st_head = st_doc.get("head_sha")
+                if isinstance(raw_st_head, str):
+                    cand_st_head = raw_st_head.strip()
+                    if re.fullmatch(r"[0-9a-fA-F]{40}", cand_st_head):
+                        p_st_head = subprocess.run(
+                            ["git", "rev-parse", "--verify", "--quiet", f"{cand_st_head}^{{commit}}"],
+                            cwd=ROOT,
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                        )
+                        full_st_sha = p_st_head.stdout.strip()
+                        if p_st_head.returncode == 0 and re.fullmatch(r"[0-9a-fA-F]{40}", full_st_sha):
+                            st_head = full_st_sha
+        if review_head is None and st_head is not None:
+            review_head = st_head
 
         reviewer_session = args.session.strip() if args.session is not None else st_session
         outside_files = args.outside_files if args.outside_files is not None else st_outside

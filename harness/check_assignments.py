@@ -18,7 +18,10 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
+import os
+import posixpath
 import re
 import sys
 import tomllib
@@ -26,6 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 from events import (  # noqa: E402
+    LEGACY_REVIEW_ROUTE,
     build_parent_map,
     is_fasttrack_exempt,
     log_event,
@@ -34,7 +38,7 @@ from events import (  # noqa: E402
     sessions_by_wo,
     shares_context,
 )
-from paths import AGENTS, ASSIGNMENTS, CONFIG, ROLES  # noqa: E402
+from paths import AGENTS, ASSIGNMENTS, CONFIG, ROLES, SLICES  # noqa: E402
 from rules import list_rule_versions, load_rule_file, load_rules_state  # noqa: E402
 try:
     from harness import textio
@@ -75,10 +79,305 @@ def _is_valid_pair(item: object) -> bool:
     )
 
 
+_GLOB_CHARS = frozenset("*?[")
+_SKIP_WALK_DIRS = frozenset({"__pycache__", "mutants", "node_modules"})
+
+
+def _is_closed_status(val: object) -> bool:
+    return isinstance(val, str) and val.strip().lower() == "closed"
+
+
+def _is_slice_closed(assign_entry: object, slice_def: object = None) -> bool:
+    if isinstance(assign_entry, dict) and _is_closed_status(assign_entry.get("status")):
+        return True
+    if isinstance(slice_def, dict) and _is_closed_status(slice_def.get("status")):
+        return True
+    return False
+
+
+def _norm_rel_path(raw: str) -> str:
+    s = raw.strip().replace("\\", "/")
+    if not s:
+        return ""
+    s = re.sub(r"/+", "/", s)
+    return posixpath.normpath(s)
+
+
+def _has_glob(path_str: str) -> bool:
+    return any(ch in _GLOB_CHARS for ch in path_str)
+
+
+def _glob_match(path: str, pattern: str) -> bool:
+    """경로 구분자 '/' 를 존중하는 glob 매칭 (** 는 0개 이상 하위 디렉터리 포함)."""
+    i, n = 0, len(pattern)
+    parts: list[str] = ["^"]
+    while i < n:
+        ch = pattern[i]
+        if ch == "*":
+            if i + 1 < n and pattern[i + 1] == "*":
+                if i + 2 < n and pattern[i + 2] == "/":
+                    parts.append("(?:.+/)?")
+                    i += 3
+                    continue
+                parts.append(".*")
+                i += 2
+                continue
+            parts.append("[^/]*")
+        elif ch == "?":
+            parts.append("[^/]")
+        elif ch == "[":
+            j = i + 1
+            if j < n and pattern[j] in ("!", "^"):
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 1
+            if j >= n:
+                parts.append(re.escape(ch))
+            else:
+                body = pattern[i + 1 : j].replace("\\", "\\\\")
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                elif body.startswith("^"):
+                    body = "\\" + body
+                parts.append(f"[{body}]")
+                i = j
+        else:
+            parts.append(re.escape(ch))
+        i += 1
+    parts.append("$")
+    try:
+        return bool(re.match("".join(parts), path))
+    except re.error:
+        return fnmatch.fnmatchcase(path, pattern)
+
+
+def _path_covered_by(rel_file: str, entry: str) -> bool:
+    if not rel_file or not entry:
+        return False
+    if _has_glob(entry):
+        return _glob_match(rel_file, entry) or fnmatch.fnmatchcase(rel_file, entry)
+    if entry == ".":
+        return True
+    return rel_file == entry or rel_file.startswith(entry + "/")
+
+
+def _is_test_rel_path(rel: str) -> bool:
+    return rel == "tests" or rel.startswith("tests/") or rel == "conftest.py"
+
+
+def _is_existing_file_inside_root(root: Path, rel: str) -> bool:
+    try:
+        root_resolved = root.resolve()
+        p = (root / rel).resolve()
+        return p.is_relative_to(root_resolved) and p != root_resolved and p.is_file()
+    except OSError:
+        return False
+
+
+def _is_existing_dir_inside_root(root: Path, rel: str) -> bool:
+    try:
+        root_resolved = root.resolve()
+        p = (root / rel).resolve()
+        return p.is_relative_to(root_resolved) and p != root_resolved and p.is_dir()
+    except OSError:
+        return False
+
+
+def _iter_py_files_under(root: Path, dir_rel: str) -> list[str]:
+    """dir_rel 아래의 실제 .py 파일 상대 경로(__init__.py 제외)를 정렬해 반환한다."""
+    try:
+        root_resolved = root.resolve()
+        target = (root / dir_rel).resolve()
+        if not target.is_dir():
+            return []
+        if not target.is_relative_to(root_resolved) or target == root_resolved:
+            return []
+    except OSError:
+        return []
+    found: list[str] = []
+    try:
+        for cur_dir, dirnames, filenames in os.walk(target):
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if not d.startswith(".") and d not in _SKIP_WALK_DIRS
+            )
+            cur_path = Path(cur_dir)
+            for fname in sorted(filenames):
+                if not fname.endswith(".py") or fname == "__init__.py":
+                    continue
+                fpath = cur_path / fname
+                try:
+                    rel = fpath.relative_to(root_resolved).as_posix()
+                except ValueError:
+                    continue
+                found.append(rel)
+    except OSError:
+        return []
+    return found
+
+
+def _glob_static_dir(pattern: str) -> str:
+    parts = pattern.split("/")
+    static: list[str] = []
+    for part in parts:
+        if _has_glob(part):
+            break
+        static.append(part)
+    return "/".join(static)
+
+
+def _collect_impl_py_files(root: Path, norm_files: list[str]) -> list[str]:
+    """files 선언에서 변이 대상이 되어야 할 구현 .py 파일 목록(__init__.py 제외)을 수집한다."""
+    impl_files: list[str] = []
+    seen: set[str] = set()
+
+    def _add(rel: str) -> None:
+        if rel not in seen:
+            seen.add(rel)
+            impl_files.append(rel)
+
+    for fe in norm_files:
+        if not fe or _is_test_rel_path(fe):
+            continue
+        if _has_glob(fe):
+            static_dir = _glob_static_dir(fe)
+            if static_dir:
+                for py_rel in _iter_py_files_under(root, static_dir):
+                    if not _is_test_rel_path(py_rel) and _glob_match(py_rel, fe):
+                        _add(py_rel)
+            continue
+        if fe.endswith(".py"):
+            if posixpath.basename(fe) == "__init__.py":
+                continue
+            if _is_existing_file_inside_root(root, fe) or (
+                fe.startswith("src/") and not _is_existing_dir_inside_root(root, fe)
+            ):
+                _add(fe)
+        elif _is_existing_dir_inside_root(root, fe):
+            for py_rel in _iter_py_files_under(root, fe):
+                if not _is_test_rel_path(py_rel):
+                    _add(py_rel)
+    return impl_files
+
+
+def _summarize_paths(paths: list[str], limit: int = 3) -> str:
+    if len(paths) <= limit:
+        return ", ".join(paths)
+    return f"{', '.join(paths[:limit])} 외 {len(paths) - limit}개"
+
+
+def _check_slices_warnings(
+    assign_slices: dict,
+    warnings: list[str],
+    *,
+    root: Path,
+    slices_path: Path,
+) -> None:
+    """config/slices.toml 이 정상 파싱될 때 누락 · 과대/과소 변이 범위 비차단 경고를 추가한다."""
+    if not slices_path.is_file():
+        return
+    try:
+        slices_doc = tomllib.loads(slices_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return
+    if not isinstance(slices_doc, dict):
+        return
+    raw_slice_defs = slices_doc.get("slice")
+    if raw_slice_defs is None:
+        slice_defs: dict = {}
+    elif isinstance(raw_slice_defs, dict):
+        slice_defs = raw_slice_defs
+    else:
+        return
+
+    # (a) 누락 경고: assignments.toml 의 활성(closed 아님) 슬라이스가 slices.toml [slice.<ID>] 에 없음
+    for sid, a in assign_slices.items():
+        if _is_slice_closed(a):
+            continue
+        if sid not in slice_defs or not isinstance(slice_defs.get(sid), dict):
+            warnings.append(
+                f"[슬라이스] {sid}: config/assignments.toml 에 활성 배정되어 있으나 config/slices.toml 에 [slice.{sid}] 정의가 없다"
+            )
+
+    # (b)(c) 변이 범위 과대 · 과소 경고: 활성 슬라이스가 files 와 mutation_config.source_paths 를 모두 명시한 경우
+    for sid, sdef in slice_defs.items():
+        if not isinstance(sdef, dict):
+            continue
+        if _is_slice_closed(assign_slices.get(sid), sdef):
+            continue
+        files_raw = sdef.get("files")
+        mc = sdef.get("mutation_config")
+        if not isinstance(files_raw, list) or not isinstance(mc, dict):
+            continue
+        if "source_paths" not in mc or not isinstance(mc["source_paths"], list):
+            continue
+
+        norm_files: list[str] = []
+        for raw_f in files_raw:
+            if not isinstance(raw_f, str):
+                continue
+            nf = _norm_rel_path(raw_f)
+            if nf and nf not in norm_files:
+                norm_files.append(nf)
+        if not norm_files:
+            continue
+
+        norm_source_paths: list[str] = []
+        for raw_sp in mc["source_paths"]:
+            if not isinstance(raw_sp, str):
+                continue
+            nsp = _norm_rel_path(raw_sp)
+            if nsp and nsp not in norm_source_paths:
+                norm_source_paths.append(nsp)
+
+        # (b) 과대 스코프 경고
+        over_dirs: list[str] = []
+        extra_files: list[str] = []
+        extra_seen: set[str] = set()
+        for sp in norm_source_paths:
+            if _has_glob(sp):
+                continue
+            py_files = _iter_py_files_under(root, sp)
+            if not py_files:
+                continue
+            dir_extra = [
+                py_rel for py_rel in py_files
+                if not any(_path_covered_by(py_rel, fe) for fe in norm_files)
+            ]
+            if dir_extra:
+                if sp not in over_dirs:
+                    over_dirs.append(sp)
+                for py_rel in dir_extra:
+                    if py_rel not in extra_seen:
+                        extra_seen.add(py_rel)
+                        extra_files.append(py_rel)
+        if extra_files:
+            warnings.append(
+                f"[변이 범위 과대] {sid}: mutation_config.source_paths({_summarize_paths(over_dirs)}) 가 "
+                f"files 밖 .py 파일 {len(extra_files)}개({_summarize_paths(extra_files)})까지 포함한다 — "
+                f"슬라이스 파일만 지정하거나 source_paths 를 생략해 자동 도출을 사용하십시오"
+            )
+
+        # (c) 과소 스코프 경고
+        impl_files = _collect_impl_py_files(root, norm_files)
+        uncovered = [
+            py_rel for py_rel in impl_files
+            if not any(_path_covered_by(py_rel, sp) for sp in norm_source_paths)
+        ]
+        if uncovered:
+            warnings.append(
+                f"[변이 범위 과소] {sid}: files 에 선언된 구현 파일 {len(uncovered)}개({_summarize_paths(uncovered)})가 "
+                f"mutation_config.source_paths 에 포함되지 않았다"
+            )
+
+
 def check_with_warnings(assign_path: Path) -> tuple[list[str], list[str], list[dict]]:
     roles_path = _config_file(ROLES, "roles.toml")
     agents_path = _config_file(AGENTS, "agents.toml")
     delegation_path = _config_file(DELEGATION, "delegation.toml")
+    slices_path = _config_file(SLICES, "slices.toml")
     roles = tomllib.loads(roles_path.read_text(encoding="utf-8"))
     sep = roles.get("separation", {})
     if not isinstance(sep, dict):
@@ -264,8 +563,10 @@ def check_with_warnings(assign_path: Path) -> tuple[list[str], list[str], list[d
                     warnings.append(f"[분리 권장] {sid}: {r1}({a1}) 와 {r2}({a2}) 가 같은 계열 '{f1}'")
                     hit_item: dict = {"slice": sid, "pair": [r1, r2], "agents": [a1, a2], "family": f1}
                     if active_route:
-                        hit_item["review_route"] = active_route
+                        hit_item["review_route"] = "remote" if active_route == LEGACY_REVIEW_ROUTE else active_route
                     advisory_hits.append(hit_item)
+
+    _check_slices_warnings(slices, warnings, root=ROOT, slices_path=slices_path)
 
     # G1: config/delegation.toml 검사
     delegation_info: dict | None = None

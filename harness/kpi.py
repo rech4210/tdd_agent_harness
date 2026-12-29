@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from events import EVENTS, ROOT, current_base_tag, ledger_root, read_events
+from events import EVENTS, LEGACY_REVIEW_ROUTE, ROOT, current_base_tag, ledger_root, read_events
 try:
     from harness import textio
 except ImportError:  # harness/ 를 sys.path 에 두고 실행할 때
@@ -1942,7 +1942,12 @@ def ready_wait_section(events: list[dict]) -> str:
 
 def review_depth_rows(events: list[dict]) -> list[dict]:
     """review_run 의 검토 경로 × 테스트 실행 조합별 횟수를 반환한다 (기록된 조합만)."""
-    route_labels = {"duet": "다른 세션", "local_cli": "로컬 CLI", "other": "기타"}
+    route_labels = {
+        "remote": "다른 세션",
+        LEGACY_REVIEW_ROUTE: "다른 세션",
+        "local_cli": "로컬 CLI",
+        "other": "기타",
+    }
     tests_labels = {"ran": "실행", "not_run": "미실행", "refused": "거부됨"}
     route_order = ("다른 세션", "로컬 CLI", "기타", "미기록")
     tests_order = ("실행", "미실행", "거부됨", "미기록")

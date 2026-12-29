@@ -149,6 +149,56 @@ def is_model_missing(text: str) -> bool:
 _PROVIDER_PREFIX_RE = re.compile(r"^[A-Za-z0-9_.-]+/")
 _DATE_SUFFIX_RE = re.compile(r"[-@]\d{8}(?:v\d+)?$")
 _CODEX_MODEL_LINE_RE = re.compile(r"^model\s*:\s*([A-Za-z0-9][A-Za-z0-9._/@-]*)\s*$", re.MULTILINE)
+_MODEL_TOKEN_RE = r"[A-Za-z0-9](?:[A-Za-z0-9._/@-]*[A-Za-z0-9])?"
+_MODEL_TOKEN_END = r"(?=$|[\s,;)}\]]|\.(?:$|\s))"
+_AGY_MODEL_KEYS = (
+    r"actual_model|actualmodel|resolved_model|resolvedmodel|"
+    r"selected_model|selectedmodel|model_id|modelid|model_name|modelname|model"
+)
+_AGY_NON_MODEL_WORDS = frozenset({
+    "none", "null", "nil", "true", "false", "unknown", "undefined",
+    "error", "failed", "missing", "invalid", "not", "no", "empty",
+    "unset", "unspecified", "n/a",
+    "is", "are", "was", "were", "be", "been", "to", "from", "for", "of",
+    "in", "on", "at", "by", "as", "with", "into", "that", "this", "the",
+    "a", "an", "or", "and",
+    "config", "name", "id", "selection", "override", "setting", "settings",
+    "list", "info", "status", "type", "value", "field", "option", "arg", "flag",
+})
+_AGY_MODEL_RES = (
+    # JSON / 따옴표 키: "model": "...", "model_id": "...", "modelName": "..."
+    re.compile(
+        rf"""(?i)(?<![A-Za-z0-9_.-])(?:"(?:{_AGY_MODEL_KEYS})"|'(?:{_AGY_MODEL_KEYS})')\s*:\s*(?:"({_MODEL_TOKEN_RE})"|'({_MODEL_TOKEN_RE})')"""
+    ),
+    # 키=값 · 키: 값: model=..., model="...", model: ..., model_id=...
+    re.compile(
+        rf"""(?i)(?<![A-Za-z0-9_.-])(?:{_AGY_MODEL_KEYS})\s*[:=]\s*(?:"({_MODEL_TOKEN_RE})"|'({_MODEL_TOKEN_RE})'|({_MODEL_TOKEN_RE}){_MODEL_TOKEN_END})"""
+    ),
+    # 문장형: Using model ..., Selected model "...", Resolved model ...
+    re.compile(
+        rf"""(?i)\b(?:using|selected|resolved|active|with)\s+model\s+(?:"({_MODEL_TOKEN_RE})"|'({_MODEL_TOKEN_RE})'|({_MODEL_TOKEN_RE}){_MODEL_TOKEN_END})"""
+    ),
+)
+
+
+def _extract_agy_model(text: str) -> str | None:
+    """AGY 로그/stderr 앞부분에서 실제로 사용한 모델 ID 를 추출한다 (HW-55). 모르면 None."""
+    if not text:
+        return None
+    for line in text[:65536].splitlines():
+        if "model" not in line.lower():
+            continue
+        for rx in _AGY_MODEL_RES:
+            for m in rx.finditer(line):
+                cand = next((g for g in m.groups() if g), "")
+                if not cand:
+                    continue
+                if cand.lower() in _AGY_NON_MODEL_WORDS:
+                    continue
+                if not any(ch.isalpha() for ch in cand):
+                    continue
+                return cand
+    return None
 
 
 def normalize_model_id(name: str) -> str:
@@ -171,13 +221,13 @@ def model_mismatch(requested: str, actual: str | None) -> bool:
     return True
 
 
-def reported_model(agent: str, stderr_text: str, stdout_text: str = "") -> str | None:
-    """도구가 실제로 쓴다고 밝힌 모델 (codex 머리줄 `model: ...` · claude stream-json system 사건). 모르면 None."""
+def reported_model(agent: str, stderr_text: str, stdout_text: str = "", log_text: str = "") -> str | None:
+    """도구가 실제로 쓴다고 밝힌 모델 (codex 머리줄 `model: ...` · claude stream-json system 사건 · agy 로그). 모르면 None."""
     if agent == "codex":
-        m = _CODEX_MODEL_LINE_RE.search(stderr_text[:20000])
+        m = _CODEX_MODEL_LINE_RE.search((stderr_text or "")[:20000])
         return m.group(1) if m else None
     if agent == "claude":
-        for line in stdout_text.splitlines()[:50]:
+        for line in (stdout_text or "").splitlines()[:50]:
             line = line.strip()
             if not line.startswith("{"):
                 continue
@@ -187,6 +237,9 @@ def reported_model(agent: str, stderr_text: str, stdout_text: str = "") -> str |
                 continue
             if isinstance(ev, dict) and ev.get("type") == "system" and isinstance(ev.get("model"), str):
                 return ev["model"]
+    if agent == "agy":
+        src = log_text if (log_text and log_text.strip()) else stderr_text
+        return _extract_agy_model(src or "")
     return None
 
 

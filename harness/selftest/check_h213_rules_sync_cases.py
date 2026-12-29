@@ -122,15 +122,33 @@ def cases_files() -> list[tuple[str, bool, str]]:
     detail = f"versions={[v for v, _ in vers]}"
     latest = {}
     if vers:
+        by_ver = dict(vers)
+        want_v12_sess = {frozenset(p) for p in (("implementer", "reviewer"), ("implementer", "adversary"),
+                                                ("test_author", "implementer"), ("test_author", "reviewer"),
+                                                ("test_author", "adversary"))}
+        want_v3_sess = {frozenset(p) for p in (("implementer", "reviewer"), ("implementer", "adversary"),
+                                               ("test_author", "reviewer"), ("test_author", "adversary"))}
+        v12_ok = True
+        for old_v in (1, 2):
+            if old_v not in by_ver:
+                v12_ok = False
+                continue
+            old_sep = tomllib.loads(by_ver[old_v].read_text(encoding="utf-8")).get("separation", {})
+            old_sess = {frozenset(p) for p in old_sep.get("session_pairs", [])}
+            if len(old_sep.get("session_pairs", [])) != 5 or old_sess != want_v12_sess:
+                v12_ok = False
         v, p = vers[-1]
         doc = tomllib.loads(p.read_text(encoding="utf-8"))
         meta, latest = doc.get("meta", {}), doc.get("separation", {})
-        ok = (meta.get("version") == v and isinstance(meta.get("summary"), str) and isinstance(meta.get("loosened"), list)
-              and isinstance(meta.get("tightened"), list) and latest.get("pairs") == []
-              and len(latest.get("session_pairs", [])) == 5 and latest.get("fasttrack_advisory") == "harness_dev")
-        detail += f" meta={meta} sep={latest}"
-    rows.append(("V01 templates/config/rules/vN.toml: [meta] version · summary · loosened · tightened, [separation] = H213 규칙 "
-                 "(session_pairs 5 · fasttrack_advisory = \"harness_dev\")", ok, detail))
+        latest_sess = {frozenset(x) for x in latest.get("session_pairs", [])}
+        ok = (v12_ok and v == 3 and meta.get("version") == v and isinstance(meta.get("summary"), str)
+              and isinstance(meta.get("loosened"), list) and isinstance(meta.get("tightened"), list)
+              and latest.get("pairs") == [] and len(latest.get("session_pairs", [])) == 4
+              and latest_sess == want_v3_sess and frozenset(("test_author", "implementer")) not in latest_sess
+              and latest.get("fasttrack_advisory") == "harness_dev")
+        detail += f" v12_ok={v12_ok} meta={meta} sep={latest}"
+    rows.append(("V01 templates/config/rules/vN.toml: v1·v2(session_pairs 5) 보존, 최신 v3 [meta]·[separation] "
+                 "(session_pairs 4, test_author↔implementer 제거 · fasttrack_advisory = \"harness_dev\")", ok, detail))
     for rel in ("config/roles.toml", "templates/config/roles.toml"):
         f = ROOT / rel
         if not f.is_file():
@@ -291,7 +309,7 @@ META_V2T = ('[meta]\nversion = 2\nsummary = "둘째 버전"\nloosened = ["v2 에
 
 
 def cases_r5(base: Path) -> list[tuple[str, bool, str]]:
-    """Duet r2 지적 (d7ed7b5 FAIL): 손 되돌림 · pin 되돌림 방향 · 사이 버전 여럿 · 표식 중복."""
+    """외부 검토 r2 지적 (d7ed7b5 FAIL): 손 되돌림 · pin 되돌림 방향 · 사이 버전 여럿 · 표식 중복."""
     rows = []
     two = {1: META_V1 + SEP_V1, 2: META_V2 + SEP_V2}
     applied = json.dumps({"ts": "2026-12-20T00:00:00Z", "kind": "rules_applied", "wo": "WO-01", "version": 2, "from": 1})

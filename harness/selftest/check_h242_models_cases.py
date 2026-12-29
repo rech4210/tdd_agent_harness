@@ -100,8 +100,8 @@ sys.exit(0)
 
 def run(cmd: list[str], cwd: Path | None = None, env: dict | None = None, timeout: int = 180) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **(env or {})}, timeout=timeout,
-                          stdin=subprocess.DEVNULL)
+                          env={**os.environ, **(env or {}), "PYTHONDONTWRITEBYTECODE": "1", "HARNESS_LIVE_DISABLE": "1"},
+                          timeout=timeout, stdin=subprocess.DEVNULL)
 
 
 def git(cwd: Path, *a: str) -> subprocess.CompletedProcess[str]:
@@ -413,6 +413,68 @@ def main() -> int:
              and not hm.model_mismatch("m-a", "M-A") and not hm.model_mismatch("prov/m-a-20250101", "m-a")
              and not hm.model_mismatch("sonnet", "claude-sonnet-9-20990101")
              and hm.reported_model("codex", "workdir: x\nmodel: m-z\n") == "m-z")
+
+        # ── HW-55: --agent agy 실제 모델 추출 · status['model_actual'] · 불일치 알림 ──
+        agy_pos = [
+            ("2026-12-28 INFO model=m-kv effort=high\n", "m-kv"),
+            ('2026-12-28 INFO model="m-quoted" effort="high"\n', "m-quoted"),
+            ("model: m-colon\n", "m-colon"),
+            ('2026-12-28 INFO {"type": "init", "model": "m-json"}\n', "m-json"),
+            ("2026-12-28 INFO Using model m-phrase.\n", "m-phrase"),
+            ('2026-12-28 INFO Selected model "prov/m-sel-20250101"\n', "prov/m-sel-20250101"),
+            ("2026-12-28 INFO requested_model=m-req actual_model=m-act\n", "m-act"),
+            ("2026-12-28 INFO model_id=m-id-1\n", "m-id-1"),
+        ]
+        agy_neg = [
+            "",
+            "start\nCreated conversation 11111111-2222-3333-4444-555555555555\n",
+            "ERROR: model_not_found\n",
+            "INFO selected model is not available\nmodel: null\n",
+            'INFO {"model": ""}\n',
+            "INFO args: --model m-flag-only\n",
+        ]
+        agy_pos_got = [(hm.reported_model("agy", "", "", txt), want) for txt, want in agy_pos]
+        agy_neg_got = [hm.reported_model("agy", "", "", txt) for txt in agy_neg]
+        agy_stderr_fb = hm.reported_model("agy", "2026-12-28 INFO model=m-from-stderr\n")
+        case("HW55-01 reported_model('agy', ...): 다양한 로그 패턴 추출 · log 비면 stderr 폴백 · 없으면 None",
+             all(got == want for got, want in agy_pos_got)
+             and all(x is None for x in agy_neg_got)
+             and agy_stderr_fb == "m-from-stderr",
+             f"pos={agy_pos_got} neg={agy_neg_got} fb={agy_stderr_fb!r}")
+
+        fake_agy = base / "fake_agy.py"
+        fake_agy.write_text(
+            'import os, sys, pathlib\n'
+            'a = sys.argv[1:]\n'
+            'log = a[a.index("--log-file") + 1] if "--log-file" in a else ""\n'
+            'if log:\n'
+            '    pathlib.Path(log).write_text(os.environ.get("FAKE_AGY_LOG", "start\\n"), encoding="utf-8")\n'
+            'sys.stdout.write("검토 내용\\n판정: PASS\\n")\n'
+            'sys.exit(0)\n',
+            encoding="utf-8",
+            newline="\n",
+        )
+        rr_agy = [*rr, "--agent", "agy", "--model", "m-agy-req", "--bin", str(fake_agy)]
+        r_agy_ok = run([*rr_agy, "--out", str(out_dir / "agy-match.md")],
+                       env={"FAKE_AGY_LOG": "Created conversation 11111111-2222-3333-4444-555555555555\n2026-12-28 INFO model=m-agy-req\n"})
+        st_agy_ok = json.loads((out_dir / "agy-match.md.status.json").read_text(encoding="utf-8")) if (out_dir / "agy-match.md.status.json").is_file() else {}
+        r_agy_mis = run([*rr_agy, "--out", str(out_dir / "agy-mismatch.md")],
+                        env={"FAKE_AGY_LOG": '2026-12-28 INFO {"type": "init", "model": "m-agy-other"}\n'})
+        st_agy_mis = json.loads((out_dir / "agy-mismatch.md.status.json").read_text(encoding="utf-8")) if (out_dir / "agy-mismatch.md.status.json").is_file() else {}
+        r_agy_none = run([*rr_agy, "--out", str(out_dir / "agy-nomodel.md")],
+                         env={"FAKE_AGY_LOG": "start\nno model line\n"})
+        st_agy_none = json.loads((out_dir / "agy-nomodel.md.status.json").read_text(encoding="utf-8")) if (out_dir / "agy-nomodel.md.status.json").is_file() else {}
+        case("HW55-02 review_run --agent agy: status['model_actual'] 기록 및 요청 모델 불일치 비차단 알림",
+             r_agy_ok.returncode == 0 and st_agy_ok.get("model_actual") == "m-agy-req"
+             and st_agy_ok.get("session_id") == "11111111-2222-3333-4444-555555555555"
+             and "다르다" not in r_agy_ok.stderr
+             and r_agy_mis.returncode == 0 and st_agy_mis.get("model_actual") == "m-agy-other"
+             and "m-agy-req" in r_agy_mis.stderr and "m-agy-other" in r_agy_mis.stderr and "다르다" in r_agy_mis.stderr
+             and r_agy_none.returncode == 0 and st_agy_none.get("model_actual") is None
+             and "다르다" not in r_agy_none.stderr,
+             f"ok=({r_agy_ok.returncode},{st_agy_ok.get('model_actual')}) "
+             f"mis=({r_agy_mis.returncode},{st_agy_mis.get('model_actual')},{r_agy_mis.stderr[-200:]!r}) "
+             f"none=({r_agy_none.returncode},{st_agy_none.get('model_actual')})")
         decl = base / "decl.md"
         decl.write_text("- 등급: T2 · 위험도 높음\n변경을 검토하라.\n", encoding="utf-8")
         rr_decl = [x if x != str(prompt) else str(decl) for x in rr]

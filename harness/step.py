@@ -749,10 +749,6 @@ def _verdict_mutation_info(
     return empty
 
 
-def _verdict_mutation_survived(verdict_events: list[dict], lroot: Path) -> int | None:
-    return _verdict_mutation_info(verdict_events, lroot)["survived"]
-
-
 def _find_closure_paths(slice_id: str, wo: str, lroot: Path) -> list[Path]:
     names = _unique_strs([f"{wo}-closure.md", f"{slice_id}-closure.md"])
     roots: list[Path] = []
@@ -1715,6 +1711,8 @@ def main() -> int:
             {"cmd": "python adapters/tools/preflight_agents.py", "purpose": "위임 전 에이전트 샌드박스 · 권한 사전 점검"},
             {"cmd": f'python adapters/tools/delegate_feedback.py --wo {wo} --base {base_tag} --round <N> --worker-cmd "<명령>"', "purpose": "격리 피드백 루프 실행"},
             {"cmd": f"python harness/run_gates.py --feedback --role implementer --base {base_tag} --wo {wo}", "purpose": "피드백 전용 게이트 실행"},
+            {"cmd": f"python harness/run_gates.py --role implementer --base {base_tag} --slice {slice_id} --wo {wo} --only <G6 제외, GT 포함> --admission-base <시험 작성 전 커밋>", "purpose": "조기 S9 용 G6 제외 정식 부분 판정"},
+            {"cmd": "python harness/test_meaning.py s9-input --gate-report reports/gate_report.json --check-review <검토.status.json>", "purpose": "G6 뒤 S9 검토 전달 목록 누락 대조"},
         ]
     elif any(isinstance(e, dict) and e.get("kind") == "review_run" and e.get("wo") == wo for e in events):
         stage = "S6"
@@ -1756,7 +1754,7 @@ def main() -> int:
     notes: list[str] = []
     c6_ignored: list[str] = []
     if stage == "S7":
-        notes.append("참고: 같은 커밋 기준 전체 게이트와 구현 검토(impl)는 함께 시작할 수 있습니다.")
+        notes.append("참고: 조기 구현 검토(S9)는 구현 커밋 뒤 G6 제외 부분 판정(--only <G6 제외, GT 포함> --admission-base <시험 작성 전 커밋>) → 독립 구현 검토(review_run.py --scope impl --gate-report) → 같은 커밋 G6 단독 실행 + test_meaning.py s9-input --check-review <검토.status.json> 순으로 진행합니다. 같은 커밋에서 G6 과 구현 검토를 병행할 때는 같은 폴더의 reports/ 갱신이 쓰기 금지 검사에 걸리므로 검토용 별도 체크아웃/워크트리를 쓰세요.")
 
     # HW-46 (#1): 기준 태그 전이고 tests 검토가 1회 이상 있으면 예비 구현 위임 검사 도구를 안내한다
     if not base_tag_exists:
@@ -1771,7 +1769,7 @@ def main() -> int:
         if has_tests_review:
             stage_tools.append({
                 "cmd": f"python harness/step.py --slice {slice_id} --check delegate --speculative",
-                "purpose": "2차 테스트 검토 중 예비 구현 위임 검사",
+                "purpose": "잠금 전 예비 구현 위임 가능 여부 검사 (같은 세션 시험·구현 겸임 시 잠금 전 예비 구현 금지)",
             })
 
     # HW-44: 최종 판정 전 + 기준 태그 있음일 때 선택적 미리 보기 상태 계산 (막힘 · 종료 코드 불변)
@@ -1860,7 +1858,7 @@ def main() -> int:
             )
         elif not base_tag_exists or not base_tag_commit:
             blockers.append(f"D6: 기준 태그({base_tag})가 없습니다. 잠금 파일을 커밋한 뒤 태그를 만드세요 (이미 커밋했으면 commit 은 건너뜀): "
-                            f"git add config/test_lock.json <지시서 · 잠금 대상 파일> ; git commit -m \"<잠금 + 지시서 확정>\" ; git tag -a {base_tag} -m \"<잠금 + 지시서 확정>\"")
+                            f"git add config/test_lock.json <잠금 대상 파일(배정 시 지시서 포함)> ; git commit -m \"<잠금 + 지시서 확정>\" ; git tag -a {base_tag} -m \"<잠금 + 지시서 확정>\"")
         else:
             p_lock_file = git("cat-file", "-e", f"{base_tag_commit}:config/test_lock.json")
             if p_lock_file.returncode != 0:

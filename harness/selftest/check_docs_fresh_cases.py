@@ -256,6 +256,40 @@ def main() -> int:
              has and len(c7_pass) == 1 and before_files == after_files and before_refs == after_refs,
              p.stdout[-200:] if p else "")
 
+        # D13: 구형 검토 경로는 호환 상수 한 줄만 예외다. 다른 금지어도 계속 검사한다.
+        sys.path.insert(0, str(ROOT / "harness"))
+        from events import LEGACY_REVIEW_ROUTE as legacy
+
+        r = fixture(base, "d13")
+        line = f'LEGACY_REVIEW_ROUTE = "{legacy}"'
+        config = EXPORT.replace('"zzforbid"]', f'"zzforbid", "{legacy}"]')
+        write(r, "public/export.toml", config)
+
+        def scan(contents: str) -> int | None:
+            write(r, "harness/events.py", contents + "\n")
+            return run(r).returncode if has else None
+
+        allowed = scan(line)
+        # 두 줄이 같을 때 사용자가 지워야 하는 쪽은 두 번째 줄이다.
+        write(r, "harness/events.py", f"{line}\n{line}\n")
+        duplicate = run(r) if has else None
+        rejected = {
+            "comment": scan(f"{line} # note"),
+            "space": scan(line + " "),
+            "case": scan(line.upper()),
+            "other line": scan(f"{line}\n# zzforbid"),
+        }
+        write(r, "docs/extra.md", line + "\n")
+        rejected["other file"] = scan(line)
+        case("D13 C6 호환 상수 한 줄만 허용하고 중복·변형·다른 파일의 구형 경로를 잡는다",
+             allowed == 0 and all(rc == 1 for rc in rejected.values())
+             and duplicate is not None and duplicate.returncode == 1 and "harness/events.py:2" in duplicate.stdout,
+             f"allowed={allowed}, rejected={rejected}, duplicate={duplicate.stdout if duplicate else None}")
+        write(r, "docs/extra.md", "")
+        write(r, "public/export.toml", config.replace('"zzforbid"', '"zzforbid", "legacy_review_route"'))
+        other = scan(line)
+        case("D13b 호환 상수 줄에서 다른 금지어는 계속 검사", other == 1, f"rc={other}")
+
         t0 = time.perf_counter()
     finally:
         shutil.rmtree(base, ignore_errors=True)

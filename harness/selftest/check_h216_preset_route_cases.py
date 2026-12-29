@@ -121,9 +121,9 @@ def cases_hw25(base: Path) -> list[tuple[str, bool, str]]:
         encoding="utf-8",
         newline="\n",
     )
-    # 배정표는 adversary=codex 이지만 실제 review_route="duet"
+    # 배정표는 adversary=codex 이지만 실제 review_route="remote"
     (repo / "config/assignments.toml").write_text(
-        '[slice.WO-25]\nstatus="open"\nreview_route="duet"\n'
+        '[slice.WO-25]\nstatus="open"\nreview_route="remote"\n'
         'test_author="claude"\nimplementer="agy"\nadversary="codex"\n',
         encoding="utf-8",
         newline="\n",
@@ -134,29 +134,29 @@ def cases_hw25(base: Path) -> list[tuple[str, bool, str]]:
     subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
 
     ev_path = repo / "reports/events.jsonl"
-    # 1차: review_route 메타 키 허용 + 실제 review_run(claude, route=duet) → 1회 경고 · 원장 기록
+    # 1차: review_route 메타 키 허용 + 실제 review_run(claude, route=remote) → 1회 경고 · 원장 기록
     rm1 = subprocess.run(
-        [PY, "harness/mark.py", "review", "claude", "--wo", "WO-25", "--round", "1", "--defects", "0", "--role", "adversary", "--route", "duet"],
+        [PY, "harness/mark.py", "review", "claude", "--wo", "WO-25", "--round", "1", "--defects", "0", "--role", "adversary", "--route", "remote"],
         cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     evs1 = [json.loads(l) for l in ev_path.read_text(encoding="utf-8").splitlines() if l.strip()] if ev_path.is_file() else []
-    sep1 = [e for e in evs1 if e.get("kind") == "separation_warning"]
+    sep1 = [e for e in evs1 if e.get("kind") == "separation_warning" and e.get("wo") == "WO-25"]
     rows.append((
-        "B2-01 HW-25 mark.py review --route duet (실제 claude == test_author claude) → 최초 1회 경고 · separation_warning 기록",
-        rm1.returncode == 0 and len(sep1) == 1 and sep1[0].get("review_route") == "duet" and "경고" in rm1.stderr,
+        "B2-01 HW-25 mark.py review --route remote (실제 claude == test_author claude) → 최초 1회 경고 · separation_warning 기록",
+        rm1.returncode == 0 and len(sep1) == 1 and sep1[0].get("review_route") == "remote" and bool(rm1.stderr.strip()),
         f"rc={rm1.returncode} sep={sep1} err={rm1.stderr}",
     ))
 
     # 2차: 같은 WO · 같은 검토자 2회차 → 중복 경고 출력 없음, 원장도 1건 유지
     rm2 = subprocess.run(
-        [PY, "harness/mark.py", "review", "claude", "--wo", "WO-25", "--round", "2", "--defects", "0", "--role", "adversary", "--route", "duet"],
+        [PY, "harness/mark.py", "review", "claude", "--wo", "WO-25", "--round", "2", "--defects", "0", "--role", "adversary", "--route", "remote"],
         cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     evs2 = [json.loads(l) for l in ev_path.read_text(encoding="utf-8").splitlines() if l.strip()] if ev_path.is_file() else []
-    sep2 = [e for e in evs2 if e.get("kind") == "separation_warning"]
+    sep2 = [e for e in evs2 if e.get("kind") == "separation_warning" and e.get("wo") == "WO-25"]
     rows.append((
-        "B2-02 HW-25 2회차 review --route duet → 중복 경고 억제 · 원장 1건 유지",
-        rm2.returncode == 0 and len(sep2) == 1 and "separation_warning" not in rm2.stderr,
+        "B2-02 HW-25 2회차 review --route remote → 중복 경고 억제 · 원장 1건 유지",
+        rm2.returncode == 0 and len(sep2) == 1 and sep2 == sep1 and rm1.stderr.strip() not in rm2.stderr,
         f"rc={rm2.returncode} sep={sep2} err={rm2.stderr}",
     ))
 
@@ -172,19 +172,28 @@ def cases_hw25(base: Path) -> list[tuple[str, bool, str]]:
         f"rc={rg1.returncode} out={out1} err={rg1.stderr}",
     ))
 
-    # 원장이 빈 새 상태에서 check_assignments.py 가 review_run 의 실제 검토자 계열로 최초 1회 경고 후 2회차 억제
-    ev_path.write_text(
-        json.dumps({"ts": "2026-12-21T00:00:00Z", "kind": "review_run", "wo": "WO-25", "reviewer": "claude", "reviewer_role": "adversary", "review_route": "duet"}) + "\n",
-        encoding="utf-8", newline="\n",
-    )
+    # 구형 검토 경로가 있는 원장과 배정표를 읽어도 새 경고는 현재 이름으로 한 번만 남긴다.
+    sys.path.insert(0, str(ROOT / "harness"))
+    from events import LEGACY_REVIEW_ROUTE
+
+    config = repo / "config/assignments.toml"
+    config.write_text(config.read_text(encoding="utf-8").replace('"remote"', f'"{LEGACY_REVIEW_ROUTE}"'),
+                      encoding="utf-8", newline="\n")
+    original = {"ts": "2026-12-21T00:00:00Z", "kind": "review_run", "wo": "WO-25", "reviewer": "claude",
+                "reviewer_role": "adversary", "review_route": LEGACY_REVIEW_ROUTE}
+    ev_path.write_text(json.dumps(original) + "\n", encoding="utf-8", newline="\n")
     rg2 = subprocess.run([PY, "harness/check_assignments.py"], cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace")
     rg3 = subprocess.run([PY, "harness/check_assignments.py"], cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace")
     o2 = json.loads(rg2.stdout) if rg2.stdout.strip() else {}
     o3 = json.loads(rg3.stdout) if rg3.stdout.strip() else {}
+    events = [json.loads(line) for line in ev_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    reviews = [e for e in events if e.get("kind") == "review_run" and e.get("wo") == "WO-25"]
+    routes = [e.get("review_route") for e in events if e.get("kind") == "separation_warning" and e.get("slice") == "WO-25"]
     rows.append((
         "B2-04 HW-25 check_assignments.py: review_route 슬라이스 최초 1회 경고 → 다음 실행 억제",
-        rg2.returncode == 0 and len(o2.get("warnings") or []) == 1 and rg3.returncode == 0 and (o3.get("warnings") or []) == [],
-        f"o2={o2} o3={o3} err2={rg2.stderr} err3={rg3.stderr}",
+        rg2.returncode == 0 and len(o2.get("warnings") or []) == 1 and rg3.returncode == 0 and (o3.get("warnings") or []) == []
+        and reviews == [original] and routes == ["remote"],
+        f"routes={routes} o2={o2} o3={o3} err2={rg2.stderr} err3={rg3.stderr}",
     ))
     return rows
 

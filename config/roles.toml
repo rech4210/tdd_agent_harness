@@ -72,7 +72,7 @@ lock_exempt = true   # 테스트를 고치지 못하므로(deny tests/**) 잠금
 # 아래 # harness:rules:begin ~ end 구간은 하네스 소유 관리 구간이므로 손으로 고치지 않는다 (python harness/rules.py sync 로 갱신).
 # 어떤 에이전트가 어떤 역할을 맡는지는 여기 적지 않는다. 배정은 config/assignments.toml, 계열은 config/agents.toml.
 # 검사: harness/check_assignments.py (게이트 GA)
-# harness:rules:begin v2
+# harness:rules:begin v3
 # 하네스 소유 구간 — 손으로 고치지 않는다 (python harness/rules.py sync)
 [separation]
 pairs = []
@@ -85,11 +85,10 @@ advisory_pairs = [
 ]
 # 패스트트랙 예외 (WO-H213 r2): 하네스 개발 저장소에서 T3 또는 T2·low WO 의 test_author↔implementer 맥락 공유는 경고만
 fasttrack_advisory = "harness_dev"
-# 막는 세션 분리 쌍 (WO-H213): 같은 WO 안에서 두 역할의 세션 맥락이 겹치면 막는다 (mark.py · GA [세션]).
+# 막는 세션 분리 쌍 (WO-H312): 같은 WO 안에서 두 역할의 세션 맥락이 겹치면 막는다 (mark.py · GA [세션]).
 session_pairs = [
   ["implementer", "reviewer"],
   ["implementer", "adversary"],
-  ["test_author", "implementer"],
   ["test_author", "reviewer"],
   ["test_author", "adversary"],
 ]

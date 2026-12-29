@@ -30,6 +30,8 @@ python harness/new_project.py <대상 폴더> --package <이름> [--roles <프�
 
 ## 2. 하네스 → 프로젝트 (받기)
 
+**하네스 업그레이드(`upgrade.py`)는 진행 중인 일감 도중에 하지 않고 일감 사이에만 한다.** 일감 도중에 올리면 실행 중이던 변이 검사(G6)나 부분 판정을 버리고 처음부터 다시 돌려야 한다.
+
 ```sh
 git status                                                   # 하네스 소유 경로에 커밋 안 된 변경이 있으면 upgrade 가 멈춘다
 python harness/run_gates.py --role implementer --base HEAD --only <게이트 목록 (G0 빼고), 예: GS,GT,GC,G1,G2,G3,G6,G7>   # 업그레이드 전 결과

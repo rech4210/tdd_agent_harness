@@ -30,6 +30,18 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 import role_state
+try:
+    from preflight_gates import RUNTIME_REPORT_EXACT as _PREFLIGHT_RUNTIME_REPORT_EXACT
+except Exception:
+    _PREFLIGHT_RUNTIME_REPORT_EXACT = frozenset({
+        "reports/gate_report.json",
+        "reports/feedback_report.json",
+        "reports/g0_report.json",
+        "reports/test_mutation.json",
+        "reports/events.jsonl",
+    })
+# reports/events.jsonl 은 아래 _validate_uncommitted_events_log 로 별도 검증한다.
+_HANDOVER_CONTROL_REPORT_EXACT = _PREFLIGHT_RUNTIME_REPORT_EXACT - {"reports/events.jsonl"}
 
 HANDOVER_RECORDS_REL = Path("reports/role-handovers.json")
 STATE_FILE_REL = Path("config/role-state.json")
@@ -607,7 +619,7 @@ def validate_handover(root: Path, contract: dict) -> bool:
         parts = norm_path.split("/")
         is_control_artifact = (
             (len(parts) >= 4 and parts[0] == "reports" and parts[1] == "executions" and parts[2] != "")
-            or norm_path == "reports/gate_report.json"
+            or norm_path in _HANDOVER_CONTROL_REPORT_EXACT
             or (len(parts) == 3 and parts[0] == "reports" and parts[1] == "runs" and parts[2].endswith(".json") and parts[2] != ".json")
             or norm_path in ("reports/kpi.md", "reports/tdd-timing.md")
         )

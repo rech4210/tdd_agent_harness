@@ -35,6 +35,24 @@ SEED = HERE / "selftest_weights.json"
 TIMES = "selftest-times.json"
 IS_WIN = os.name == "nt"
 MAX_ENV_RETRIES = 5
+_LIVE_BOARD_TESTS = frozenset({
+    "check_h251_live_board_cases",
+    "check_h252_board_tokens_cases",
+    "check_h253_global_board_cases",
+    "check_h254_run_records_cases",
+    "check_h255_board_items_cases",
+    "check_h257_flow_map_cases",
+    "check_h286_worktree_cases",
+    "check_lane_cases",
+})
+
+
+def _child_env(base_env: dict[str, str], test_name: str) -> dict[str, str]:
+    """실행 기록 오염 방지: live_runs 자체를 검증하는 사례를 빼고 HARNESS_LIVE_DISABLE=1 을 기본 주입한다."""
+    child = dict(base_env)
+    if test_name not in _LIVE_BOARD_TESTS:
+        child.setdefault("HARNESS_LIVE_DISABLE", "1")
+    return child
 
 
 def _first_fail_brief(first: dict, out_file: Path) -> str:
@@ -479,7 +497,7 @@ def main(argv: list[str] | None = None) -> int:
                 while queue and len(running) < workers and not stop:
                     f = queue.pop(0)
                     fh = open(log_dir / f"{f.stem}.out", "wb")
-                    running[f.stem] = (_Tree([a.python, str(f)], root, env, fh), time.monotonic(), fh)
+                    running[f.stem] = (_Tree([a.python, str(f)], root, _child_env(env, f.stem), fh), time.monotonic(), fh)
                 if stop and not running:
                     break
                 time.sleep(0.05)
@@ -536,7 +554,7 @@ def main(argv: list[str] | None = None) -> int:
                         retry_out = log_dir / f"{name}.retry.out"
                         fh = open(retry_out, "wb")
                         t0 = time.monotonic()
-                        tree = _Tree([a.python, str(f)], root, env, fh)
+                        tree = _Tree([a.python, str(f)], root, _child_env(env, name), fh)
                         running[name] = (tree, t0, fh)
                         retry_timed_out = False
                         while True:

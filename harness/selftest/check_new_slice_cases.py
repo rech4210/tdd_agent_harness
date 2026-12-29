@@ -155,15 +155,66 @@ def main() -> int:
         (p2 / "config" / "slices.toml").write_text(SLICES, encoding="utf-8", newline="\n")
         (p2 / "config" / "assignments.toml").write_text("# 비어 있음\n", encoding="utf-8", newline="\n")
         r2 = run(p2, *ARGS)
-        a2 = sections(r2.stdout).get("config/assignments.toml", "")
-        wo2 = sections(r2.stdout).get("work_orders/WO-61.md", "")
+        s2 = sections(r2.stdout)
+        a2 = s2.get("config/assignments.toml", "")
         case("N06 기존 배정 없음 → assignments 절은 roles.py --preset 주석",
              r2.returncode == 0 and "python harness/roles.py --preset" in a2 and "[slice." not in a2, a2[:200])
-        case("H231-U14 미배정 시 agent: <에이전트>, feedback/완료 조건에 --slice · --wo",
-             "agent: <에이전트>" in wo2
-             and "--feedback --role implementer --base wo61-base --slice WO-61 --wo WO-61" in wo2
-             and "--role implementer --base wo61-base --slice WO-61 --wo WO-61" in wo2,
-             f"wo2={wo2!r} err={r2.stderr!r}")
+
+        r2_w = run(p2, *ARGS, "--write")
+        p2_wo = p2 / "work_orders" / "WO-61.md"
+        p2_cd = p2 / "reports" / "WO-61-config-draft.toml"
+        p2_cd_only = p2_cd.is_file() and not p2_wo.exists()
+        p2_wo.parent.mkdir(parents=True, exist_ok=True)
+        p2_cd.unlink(missing_ok=True)
+        p2_wo.write_text("기존 지시서 보존\n", encoding="utf-8", newline="\n")
+        r2_w_keep = run(p2, *ARGS, "--write")
+
+        assign_noimpl = ('[slice.WO-01]\nstatus = "closed"\nspec_author = "claude"\ntest_author = "claude"\n'
+                         'adversary = "codex"\nreason = "리드 직접 구현"\n')
+        p_noimpl = make_project(base, "noimpl")
+        copy_wo_template(p_noimpl)
+        (p_noimpl / "config" / "slices.toml").write_text(SLICES, encoding="utf-8", newline="\n")
+        (p_noimpl / "config" / "assignments.toml").write_text(assign_noimpl, encoding="utf-8", newline="\n")
+        r_ni = run(p_noimpl, *ARGS)
+        s_ni = sections(r_ni.stdout)
+        try:
+            asg_ni = tomllib.loads(assign_noimpl + "\n" + s_ni.get("config/assignments.toml", "")).get("slice", {}).get("WO-61", {})
+        except Exception as err:
+            asg_ni = {"_err": str(err)}
+        r_ni_w = run(p_noimpl, *ARGS, "--write")
+        ni_wo = p_noimpl / "work_orders" / "WO-61.md"
+        ni_cd = p_noimpl / "reports" / "WO-61-config-draft.toml"
+        ni_cd_only = ni_cd.is_file() and not ni_wo.exists()
+        ni_wo.parent.mkdir(parents=True, exist_ok=True)
+        ni_cd.unlink(missing_ok=True)
+        ni_wo.write_text("기존 지시서 보존\n", encoding="utf-8", newline="\n")
+        r_ni_w_keep = run(p_noimpl, *ARGS, "--write")
+
+        notice_ok = (
+            "implementer" in r2.stderr
+            and len([l for l in r2.stderr.splitlines() if "implementer" in l]) == 1
+            and "implementer" in r_ni.stderr
+            and len([l for l in r_ni.stderr.splitlines() if "implementer" in l]) == 1
+        )
+        case("H231-U14 배정 슬라이스 feedback/완료 명령에 --slice·--wo, 미배정(빈 파일·implementer 없는 슬라이스) 시 지시서 생략·안내·--write 시 설정 초안만·기존 지시서 무시",
+             "--feedback --role implementer --base wo61-base --slice WO-61 --wo WO-61" in wo
+             and "--role implementer --base wo61-base --slice WO-61 --wo WO-61" in wo
+             and r2.returncode == 0
+             and set(s2) == {"config/slices.toml", "config/assignments.toml"}
+             and "work_orders/WO-61.md" not in r2.stdout
+             and r2_w.returncode == 0 and p2_cd_only
+             and r2_w_keep.returncode == 0 and p2_cd.is_file()
+             and p2_wo.read_text(encoding="utf-8") == "기존 지시서 보존\n"
+             and r_ni.returncode == 0
+             and set(s_ni) == {"config/slices.toml", "config/assignments.toml"}
+             and "work_orders/WO-61.md" not in r_ni.stdout
+             and asg_ni.get("adversary") == "codex" and "implementer" not in asg_ni
+             and r_ni_w.returncode == 0 and ni_cd_only
+             and r_ni_w_keep.returncode == 0 and ni_cd.is_file()
+             and ni_wo.read_text(encoding="utf-8") == "기존 지시서 보존\n"
+             and notice_ok,
+             f"s2={sorted(s2)} r2_err={r2.stderr!r} r2_w={r2_w.returncode} p2_cd_only={p2_cd_only} r2_wk={r2_w_keep.returncode} "
+             f"s_ni={sorted(s_ni)} asg_ni={asg_ni} r_ni_err={r_ni.stderr!r} r_ni_w={r_ni_w.returncode} ni_cd_only={ni_cd_only} r_ni_wk={r_ni_w_keep.returncode}")
 
         p_notpl = make_project(base, "notpl")
         (p_notpl / "config" / "slices.toml").write_text(SLICES, encoding="utf-8", newline="\n")

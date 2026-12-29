@@ -15,6 +15,7 @@
 |:---|:---|
 | `docs/PRODUCT.md` | 제품 명세 · 전역 불변식 · 슬라이스 순서 |
 | `docs/cloud-sdd-workflow.md` | 상태 기계 · 단계 흐름 정본 (§2) |
+| `docs/slice-lifecycle.md` | 슬라이스 생명주기 · 모듈화·반복 시험 위생 · 실패 원인 분류 |
 | `docs/sdd-integration.md` | 권위 순서 · Spec Kit 정책 · GT 대처 · 3층 경계 |
 | `docs/harness-sync.md` | 하네스와의 경계 · 업그레이드 |
 | `docs/human-zones.md` | 사람이 정하는 곳 (H1~H11) |
@@ -36,10 +37,10 @@
 | **사람** | H1 · H2 결정, H3 테스트 승인, H9 생존 변이 판정, 병합 · push, `config/` | — |
 
 - 실제 배정 · 병합 권한은 `config/assignments.toml` 및 `reports/decisions.md` 를 우선한다. 슬라이스 배정은 `python harness/roles.py --preset <이름> --slice <ID>` (또는 `--ask`)로 적고 게이트 GA 가 검사한다.
-- **분리 규칙**: 막는 조건은 **세션 분리(`session_pairs`)** 다 — 작업 전 `mark.py session --wo <작업 ID> --role <test_author|implementer> --value <세션 ID>` 로 남기고, 검토 기록에는 `--session <세션 ID>`(또는 `--from-status <status.json>`)를 붙인다. 이어받기 · 포크 세션이면 `--parent <부모 세션 ID>` 를 함께 남긴다(같은 맥락 공유 차단). **계열 분리(`advisory_pairs`: 구현자 ≠ 품질 검토자, 테스트 작성자 ≠ 품질 검토자, 테스트 작성자 ≠ 변이 분류자)** 는 경고 · 기록(`separation_warning`, 슬라이스당 1회)이고 막지 않는다(위험 슬라이스는 다른 계열 권장). 규칙 값은 `config/roles.toml` 의 관리 구간에 있으므로 손으로 고치지 않고 `python harness/rules.py` 로 맞춘다.
-- **모델 등급 · 대체 규칙**: 특정 버전 ID 를 고정하지 않고 `config/agents.toml` · 사용자 지시를 따른다. **기본 등급** = 명세 · Red 사전 검토 · 문서 감사 · 단순 검토 · 일반 구현, **상위 등급** = 권한 · 역할(`roles.toml`) · 잠금 · 게이트 판정 엔진 · 위험 중간 이상 구현 후 독립 품질 검토(사전 검토 중 지적 유효성 미판단 시 상향). 서브워커가 한도 · 사용 불가에 걸리면 `config/agents.toml` 의 `fallback` 또는 다른 에이전트로 대체한다(세션 분리 유지; 프리셋 점검: `python harness/preset_check.py <프리셋> --unavailable <에이전트>`, 조합 사용 시 `--combo <조합>`, 종료 3 `STOP` 이면 한계로 기록하고 일감을 **정지**).
-- 문서 감사: 사용자나 다음 리드가 **그 문서를 믿고 움직이기 직전**에 맡긴다 — ① 사용자 승인 자료 ② 리드 · 세션 인계 문서 ③ 여러 문서를 한꺼번에 고친 때. 작은 수정은 lead 가 diff 만 확인한다. 고치는 사람은 정하지 않으며, 감사는 그 문서를 쓰지 않은 새 세션이 읽기 전용으로 한다(회사는 달라도 같아도 된다): `python adapters/tools/review_run.py --agent <감사할 에이전트> --doc-audit <문서> --cwd . --out <저장소 밖 결과.md>`.
-- **검토 기록 · 경로 대조 · 규칙 동기화**: 대체 검토는 `review_run.py ... --archive-prompt reports/review/prompts` 로 지시 전문을 보관한다. `config/assignments.toml` 의 `review_route` 메타 키로 실제 검토 경로를 선언하고 `mark.py review --route` 기록과 맞는지 본다. 새 일감 시작 때 `python harness/rules.py status` 로 새 규칙 버전을 확인하고 일감 경계에서 `python harness/rules.py sync --wo <WO>` 로 적용한다.
+- **분리 규칙**: 막는 조건은 **세션 분리(`session_pairs`)** 다 — 작업 전 `mark.py session --wo <ID> --role <test_author|implementer> --value <세션 ID>` 로 남기고, 검토 기록에는 `--session <세션 ID>`(또는 `--from-status`)와 이어받기 시 `--parent <부모>` 를 붙인다. 규칙 v3 에서는 `test_author↔implementer` 같은 세션이 허용되며 검토자 분리 4쌍은 계속 차단한다. **계열 분리(`advisory_pairs`)** 는 경고 · 기록(`separation_warning`, 슬라이스당 1회)이고 막지 않는다. `config/roles.toml` 관리 구간은 손으로 고치지 않고 `python harness/rules.py` 로 맞춘다.
+- **리드 직접 구현**: `implementer` 배정이 없으면 리드가 직접 구현하며 위임용 지시서를 쓰지 않는다(맡기고 싶으면 배정). **기존 소비 저장소는 `upgrade.py` 단독으로 `config/roles.toml` 이 바뀌지 않으므로 첫 세션·검토 기록 전 `python harness/rules.py sync --wo <WO>` 로 v3 전환.** 겸임 시 `mark.py session` 을 `--role test_author` · `--role implementer` **둘 다** 같은 세션 ID 로 기록하며, 구현 중에는 리드도 `src/**` · `reports/**` 외(`docs/HANDOFF.md` · `tests/**` · `specs/**`) 수정 금지(G0 실패). 사전 분류 · S5 시험 검토 · H3 · 잠금 · 기준 태그 · 판정 · S9 구현 검토와 시험 잠금(오류 시 재승인 · 재잠금)은 그대로 필요하다. 위험도 `high` 는 구현자나 시험 작성자를 다른 세션에 맡기도록 권한다.
+- **모델 등급 · 대체 규칙**: `config/agents.toml` · 사용자 지시를 따른다. **기본 등급** = 명세 · Red 사전 검토 · 문서 감사 · 단순 검토 · 일반 구현, **상위 등급** = 권한 · 역할 · 잠금 · 판정 엔진 · 위험 중간 이상 독립 검토. 한도 시 `fallback` 으로 대체하되 `preset_check.py <프리셋> --unavailable <에이전트>` 가 종료 3 `STOP` 이면 일감을 **정지**한다.
+- **문서 감사 · 기록 · 동기화**: 사용자 승인 자료 · 인계 문서 · 다수 문서 변경 직전에는 쓰지 않은 새 세션에 읽기 전용으로 `review_run.py --agent <에이전트> --doc-audit <문서> --cwd . --out <저장소 밖 결과.md>` 를 맡긴다. 대체 검토는 `--archive-prompt reports/review/prompts`, 검토 경로는 `review_route` 와 `mark.py review --route` 로 대조하며, 일감 경계에서 `rules.py status` · `sync --wo <WO>` 를 실행한다.
 
 ### 2. 단계 → 도구 및 슬라이스 흐름
 
@@ -47,8 +48,8 @@
 |:---|:---|:---|
 | S1–S5 | `slice_graph.py plan` · `decisions.py expand` | 종료 태그 기반 준비/대기/병렬 묶음(`docs/slice-graph.md`), 결정 항목 펼침. 레이어 추가(`config/architecture.toml`)는 사람 결정(H10) |
 | S6 | `preflight_gates.py` · `preflight_agents.py` · `slice_rebase.py` | 공용 원장(연결 작업 트리 기본, 격리 `HARNESS_LOCAL_LEDGER=1`). 잠금은 `--write-lock --wo <작업 ID>`(다중 작업 트리 · `wo` 기록 원장에서는 필수). 기준 태그 재발급은 `mark.py base-tag --wo <작업 ID> --tag <태그>` |
-| S7 / S8 | `delegate_feedback.py` · `run_gates.py --feedback` | 예비 구현(`--speculative`, 결과 · 코드는 테스트 작성자에게 비공개). 같은 WO 의 마지막 `tests` 검토 결함 0 + 뒤 `test_lock` 일 때만 `verdict`(`--only`=`self_check`), 아니면 `speculative`. 동일 `target_sha` 전체 게이트 합성 판정 인정(예비 · 커밋 전 · 잠금 앞 제외) |
-| S10 / `closed` | `kpi.py --timing` · `resume.py` | 병렬 슬라이스는 브랜치 판정 후 병합된 `main` 에서 `--check close`(`run_gates.py` 재실행 금지). `C9` 위험도별: `high` · 미확인=판정 뒤 H9 필수(위임 `wait-end H9 --delegated` / 직접 `wait-start`+`wait-end`), `medium`=새 생존 변이별 한 줄 이유(누락 · 목록 없음은 차단/H9), `low`=표시 후 통과. `C5` 분류 · `review_run` 누락만 차단, 사용량(`model_usage`) 누락 · 회차 빠짐=경고(KPI `"미수집"`). `D5` 는 `tests` 검토만, `C7` 은 판정 뒤 `impl` 검토만 확인 |
+| S7 / S8 | `delegate_feedback.py` · `run_gates.py --only` | 예비 구현(`--speculative`)을 쓸 때는 테스트 작성자와 분리된 경로에서 돌리고, 그 결과(G2)와 코드는 시험 잠금 전 테스트 작성자에게 보이지 않게 한다(리드가 같은 세션에서 시험과 구현을 겸임하면 잠금 전 예비 구현을 두지 않고 시험 작성·잠금 뒤에 구현). `tests` 검토 결함 0 + 뒤 `test_lock` 시만 `verdict`. 정식은 **구현 커밋 → G6 제외 부분 판정(`--only <G6 제외, GT 포함>`, `--admission-base <시험 작성 전 커밋(예: 선행 closed 태그 · S4 GT 기준 커밋)>`, `--feedback` 아님) → S9 검토(`--gate-report <사전 부분 판정 보고서 경로>`) → 같은 커밋 G6 + `s9-input --check-review <검토.status.json>` → 합성 판정**. 조기 S9↔G6 사이 `docs/HANDOFF.md` 수정·커밋 금지(S10 종료 커밋에서만 갱신) |
+| S10 / `closed` | `kpi.py --timing` · `resume.py` | 병렬 슬라이스는 병합된 `main` 에서 `--check close`(`run_gates.py` 재실행 금지). `C9`: `high`·미확인=H9, `medium`=새 생존 변이 한 줄 이유, `low`=표시. `C5`: 분류 · `review_run` 누락만 차단(`model_usage` 누락=경고). `D5`=`tests`, `C7`=`impl` |
 
 | # | 단계 | 담당 역할 | 산출물 | 멈춤 |
 |:---|:---|:---|:---|:---|
@@ -59,9 +60,9 @@
 | 4 | 테스트 설계 · 작성 | test_author | `tests/**` (머리말 `guards` · `technique` · `checklist`), GT 통과, 게으른 구현 검증 | — |
 | 5 | 품질 검토 2 | adversary | `reports/review/<슬라이스>-tests.md` (`--scope tests`) | — |
 | 6 | 승인 · 잠금 | **사람** 승인 → lead | `templates/h3-approval.md` 승인 → 직후 · 위임 전 `check_protected_paths.py --write-lock --wo <작업 ID>` · 커밋 · 기준 태그(annotated, 이동 금지) | **H3** |
-| 7 | 구현 | implementer | `src/**` (격리 위임 `docs/isolated-delegation.md`). 지시서 머리말 `agent` · `family`(또는 `job` + `config/delegation.toml`) | — |
-| 8 | 판정 | lead | `run_gates.py --role implementer --base <기준 태그> --slice <슬라이스> --wo <작업 ID>` + **diff 직접 읽기**. 같은 계열 구현을 판정할 때도 별도 세션 검토 1회 필수 | — |
-| 9 | 품질 검토 3 (필수) | adversary | `reports/review/<슬라이스>-impl.md` (`--scope impl`) | — |
+| 7 | 구현 | implementer 또는 lead 직접 | `src/**`. 미배정 시 리드가 직접 구현(위임용 지시서 생략). 배정 시 `agent` · `family` 기록(`docs/isolated-delegation.md`) | — |
+| 8 | 판정 (G6 제외 → G6) | lead | 구현 커밋 → G6 제외 정식 부분 판정(`--only <G6 제외, GT 포함>`, `--admission-base <시험 작성 전 커밋(예: 선행 closed 태그 · S4 GT 기준 커밋)>`, `--feedback` 아님) + diff 읽기. S9 뒤(병행 시 검토용 별도 체크아웃에서 `--gate-report` 사본/`reports/runs/<pre-g6>.json` 지정; 같은 폴더는 `reports/` 갱신으로 쓰기 금지 검사 실패) 같은 커밋 G6 + `test_meaning.py s9-input --check-review <검토.status.json>` → 합성 판정. 조기 S9↔G6 사이 `docs/HANDOFF.md` 수정·커밋 금지 | — |
+| 9 | 품질 검토 3 (필수) | adversary | `reports/review/<슬라이스>-impl.md` (`--scope impl`). 첫 회차 요구사항마다 전수 지적; 앞당긴 검토에 새 시험 · 인용 근거 전달(`.status.json` 기록, 미확인 · 무관 근거 있으면 `판정: REVISE`). 빠진 시험만 후속 새 독립 세션(`--gate-report ... --s9-only-test <nodeid>` 반복 가능, `## S9 검토 필수 확인` 수동 복사 금지) | — |
 | 10 | 종료 · 병합 | lead (H9는 사람) · 병합은 **사람** | `templates/slice-closure.md`, 종료 태그(게이트 통과 · H9 미결 없음일 때 lead). 병합 · push 는 사람 | **병합** |
 
 - **판정은 게이트만 한다.** 에이전트의 자기 보고("끝났다", "문제 없음")와 위임 도구의 SUCCESS 는 판정이 아니다. 검토자가 짚은 곳은 리드가 직접 읽는다.
@@ -69,12 +70,13 @@
 - **검토 실제 실행 증적**: 검토는 실제 별도 세션이 실행한 것만 기록하고 세션 ID 를 남긴다(리드가 검토 결과를 대신 쓰지 않는다). 검토자를 실행하지 못하면 대체 규칙을 따르고, 그래도 안 되면 "미실행" 으로 보고하고 일감을 멈춘다(위험도 low 에서 허용된 S2 명세 검토 생략은 유지).
 - **대기 중 비동기 진행**: 외부 검토나 긴 판정을 기다리는 동안 의존 없는 일(다른 준비 슬라이스 · 읽기 조사 등)을 진행한다(병렬을 의무로 두지 않으며 판단 기준은 `docs/slice-graph.md` §3).
 - **반복 실패 원인 분류**: 같은 실패가 반복되면 다시 고치기 전에 원인이 명세 · 테스트 · 구현 · 환경 중 어디인지 먼저 나눈다(`docs/slice-lifecycle.md` §4).
-- **사람 소통**: 물을 것은 **모아서 한 번에** 묻는다(멈춤 횟수 = KPI). **방향 확인 먼저**: 모호하면 방향만 묻고 멈춘다(답 전 `PRODUCT.md` 초안 · 명세 · `B-##` · 적합도 카드 금지; 분명하면 멈추지 않음; 방향 확정 후 대상 겹침 · 제외 · 실패 예외를 한 번 묻는다). **쉬운 말**: 내부 양식 이름 · 사용자가 쓰지 않은 전문 용어는 풀어 쓴다. **되돌리기 어려운 결정**: 추천만 하지 말고 실제로 생길 일을 보여주고 따로 확인한다. **느낌만 있는 요청**: 비유 대신 실제 사용 장면을 보여주고 고르게 한다.
+- **모듈화 · 반복 시험 위생**: 슬라이스 등록·기존 공용 파일 수정 때 책임 누적과 반복 시험 대기를 살핀다(줄 수·비용 순위는 조사 단서일 뿐 자동 실패·반려 기준이 아니다 — docs/slice-lifecycle.md §1 · docs/sdd-integration.md §13).
+- **사람 소통**: 물을 것은 **모아서 한 번에** 묻는다(멈춤 횟수 = KPI). **방향 확인 먼저**: 모호하면 방향만 묻고 멈춘다(답 전 `PRODUCT.md` 초안 · 명세 · `B-##` · 적합도 카드 금지; 분명하면 멈추지 않음; 방향 확정 후 대상 겹침 · 제외 · 실패 예외를 한 번 묻는다). **쉬운 말**: 내부 양식 이름은 풀어 쓴다. 일감 이름에 뜻을 분명히 하거나 검색에 도움이 되는 기술 용어와 제품명을 쓸 수 있다. 질문, 승인 요청, 보고에서는 일감 이름을 그대로 쓰고, 낯선 용어는 설명에서 짧게 풀어 준다. **되돌리기 어려운 결정**: 추천만 하지 말고 실제로 생길 일을 보여주고 따로 확인한다. **느낌만 있는 요청**: 비유 대신 실제 사용 장면을 보여주고 고르게 한다. **일감은 이름으로**: 사용자에게는 번호가 아니라 이름으로 부른다(번호는 기록을 찾을 때만 괄호로 덧붙인다).
 - **읽기 조사 위임**: 넓은 파일 탐색 · 구조/호출 관계 · 규칙 대조 · 로그 수집은 리드가 먼저 정독하지 않고 읽기 전용 워커에 맡기되, 준비 · 대기 비용이 더 크면 직접 한다. 지시에는 질문 · 허용 읽기 범위 · 제약(읽기 전용) · 반환(결론 / 근거 파일:줄 / 영향 / 미확인)만 담고 실행 뒤 작업 사본 변경 0을 확인한다. 리드는 판단 근거 줄 · diff 만 확인하며 요약은 검토나 판정이 아니다.
 
 #### 구현자가 스스로 정한 곳 처리
 
-구현자가 일부러 고치지 않은 곳과, 고치면서 명세에 없는 동작을 고른 곳은 모두 **제안**이다. 리드가 항목마다 코드와 명세를 직접 확인해 확정하고, 결론과 근거를 남긴다.
+구현자가 일부러 고치지 않은 곳과, 고치면서 명세에 없는 동작을 고른 곳은 모두 **제안**이다(리드 직접 구현 때도 명세 공백은 동일하게 사용자에게 물음). 리드가 항목마다 코드와 명세를 직접 확인해 확정하고, 결론과 근거를 남긴다.
 
 1. "이미 막혀 있다" · "영향이 없다"는 이유는 코드에서 확인한다. 맞으면 확정하고, 틀리면 다시 맡긴다.
 2. 명세에 답이 있으면 그 문장을 근거로 따른다. 제안이 명세와 어긋나면 다시 맡긴다.
@@ -92,12 +94,11 @@
 |:---|:---|:---|:---|
 | 명세 뒤 (선택) | `specs/<기능>/spec.md` | 빠진 요구 · 모순 · 테스트 불가능 요구 · 추천 답으로 덮인 질문 + 실제 피해 결함 | `reports/review/<슬라이스>-spec.md` |
 | 테스트 뒤 (H3 전) | `tests/**`, 명세 | **가장 게으른 구현**(상수 반환 · 조건 하나 · 경계 무시) 통과 여부 · 승격 경계 누락 · `guards` 불일치 · 피해 빈틈 | `reports/review/<슬라이스>-tests.md` |
-| 구현 뒤 (판정 뒤) | `git diff <기준 태그>..HEAD -- src/`, `reports/gate_report.json`(`s9_review_input.exception_admitted_tests` 포함) | **사례 맞추기** · 요구에 없는 동작 · 쓰기 범위 밖 변경 · 실패 경로 기록 누락 · 데이터 오염 위험 · 예외 사유(`repro` · `boundary` · `independent`) 입장 테스트의 문서 인용(`INC-#` · `D-##` · `DEF-##` · `spec.md` 경계 표) 관련성 | `reports/review/<슬라이스>-impl.md` |
+| 구현 뒤 (앞당긴 검토) | `git diff <기준 태그>..HEAD -- src/`, 프롬프트에 자동 첨부된 신규·예외 테스트 점검 표(또는 `reports/gate_report.json`) | **사례 맞추기** · 요구에 없는 동작 · 쓰기 범위 밖 변경 · 실패 경로 누락 · 데이터 오염 · 새 시험과 예외 사유의 문서 인용 관련성 확인(미확인 · 무관 근거 있으면 `확인 필요` · `수정` 지적 후 `판정: REVISE`, `PASS` 금지; 전달 목록은 `.status.json` 기록) | `reports/review/<슬라이스>-impl.md` |
 | 변이 분류 | 살아남은 변이 목록 | 등가 변이인지 · 테스트가 약한지 (근거와 함께) | `reports/review/<슬라이스>-mutants.md` |
 
-- 보고서는 ID · 등급 · 검토 항목 · 실제/예상 · 분류 · 피해 시나리오 · 해결 방향("테스트 추가" 또는 "명세 관리") · 근거(파일:줄)를 담는다. 지적 건수는 검토 품질의 지표가 아니다.
-- 공격 사례는 **코드 블록으로 제안만** 한다. 검토 예산(위험도 프로필) 안에서 일하며 승격 규칙에 맞지 않는 코너 케이스는 스스로 기각한다(근거 = 규칙). 명세 · 결정이 정하지 않은 것은 "정책 공백"으로 따로 모은다. 확인하지 못한 것은 "확인 안 함"으로 적는다.
-- 코드를 고치지 않으며 통과 여부는 게이트와 리드가 정한다 — 검토자는 검토 판정(`PASS` · `REVISE`)만 낸다.
+- **첫 회차 전수 점검 · 재검토 집중**: 첫 시험 · 구현 검토(r1)는 요구사항마다 끝까지 훑어 한 번에 지적한다. 재검토(r2+)는 `차단` · `수정` · 미해소 `확인 필요` 가 있을 때만 열며 앞 지적 해소와 바뀐 부분 · 연결 경로에 집중한다(`권고` · `기록` 만이면 생략).
+- 보고서는 ID · 등급 · 항목 · 실제/예상 · 분류 · 피해 시나리오 · 해결 방향 · 근거(파일:줄)를 담고, 공격 사례는 코드 블록으로 제안만 한다. 확인 못 한 것은 "확인 안 함", 판정은 `PASS` · `REVISE` 만 낸다.
 
 ### 4. 도구별 주의점
 
@@ -114,14 +115,15 @@ python harness/kpi.py            # reports/kpi.md
 python harness/kpi.py --timing   # reports/tdd-timing.md (단계별 UTC · 시간)
 python harness/mark.py classify "<근거>" --wo <작업 ID> --tier <T1|T2|T3> --risk <low|medium|high> --basis prospective --by lead
 python harness/mark.py session --wo <작업 ID> --role <test_author|implementer> --value <세션 ID>   # 역할 세션 기록
-python harness/mark.py review <검토자> --role adversary --round <N> --defects <K> --wo <작업 ID> --scope <tests|impl> --head <커밋> --session <세션 ID> --tests <ran|not_run|refused>   # --from-status · --tests 선택
-python adapters/tools/review_run.py --agent <에이전트> --prompt-file <지시> --out <결과.md> --cwd <근거 묶음> --model <모델> --archive-prompt reports/review/prompts   # Codex 기본 --effort medium
+python harness/mark.py review <검토자> --role adversary --round <N> --defects <K> --new-defects <M> --wo <작업 ID> --scope <tests|impl> --from-status <status.json> --head <커밋> --tests <ran|not_run|refused>   # --session <세션 ID> 직접 지정 가능 (--scope impl 커밋 고정 시 --head)
+python adapters/tools/review_run.py --agent <에이전트> --prompt-file <지시> --out <결과.md> --cwd <대상 Git 저장소 또는 별도 워크트리> --model <모델> --scope impl --gate-report <보고서> [--s9-only-test <nodeid>] --archive-prompt reports/review/prompts   # Codex 기본 --effort medium; 정식 S9(--scope impl · --check-review)는 깨끗한 Git 저장소/워크트리 필수(비Git 정적 근거 묶음은 S5 · 일반 대체 검토 전용, review_run.py · --check-review 가 사전 거부)
 python adapters/tools/review_run.py --agent <감사할 에이전트> --doc-audit <문서> --cwd . --out <저장소 밖 결과.md>   # 문서 감사
-python adapters/tools/collect_usage.py --agy-find <대화 ID> --wo <작업 ID> --role implementer --round <N> --tier <T> --risk <R>   # 예비 --speculative
+python adapters/tools/collect_usage.py --agy-find <대화 ID> --wo <작업 ID> --role implementer --round <N> --tier <T> --risk <R>   # 예비 --speculative; 리드 직접 구현은 생략 가능(C5 경고만)
 python harness/mark.py amend-usage --wo <작업 ID> --run-id <실행 ID> --round <회차> --reason "<이유>"   # 사용량 회차 정정
 python harness/mark.py amend-cause "<근거>" --wo <작업 ID> --run <gate_run 의 run_file> --cause test --by lead   # 판정 원인 정정
 python harness/step.py --slice <슬라이스> [--check delegate [--speculative]|--check close|--closure-draft]
 python harness/slice_rebase.py --wo <작업 ID> --onto <잠금 커밋> --worktree <작업 트리>   # 수동 태그: mark.py base-tag
+python harness/test_meaning.py s9-input --gate-report reports/gate_report.json --check-review <검토.status.json>   # G6 뒤 대조
 python harness/rules.py status   # 새 규칙 버전 확인 (적용: python harness/rules.py sync --wo <WO>)
 python adapters/tools/check_handoff_state.py --base <점검 기준>   # 문서 편집 뒤: HANDOFF 상태: 줄은 lead 만
 ```

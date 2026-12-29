@@ -8,6 +8,8 @@
   python harness/cli.py upgrade [--apply] [인자...]
   python harness/cli.py models [인자...]
   python harness/cli.py report [인자...]
+  python harness/cli.py board [--no-open]
+  python harness/cli.py worktree [status|clean] [--base <기준>] [--delete-branch] [--apply] [--json]
 
 기존 스크립트와 그 인자 · 종료 코드는 바꾸지 않는다.
 status 는 원장(reports/events.jsonl)을 포함해 어떤 파일도 쓰지 않는다.
@@ -44,6 +46,9 @@ USAGE = """사용법: python harness/cli.py <명령> [옵션]
   upgrade [--apply] [인자...]         하네스 업그레이드 (기본은 미리보기, --apply 시 적용)
   models [인자...]                    AI 모델 · 세션 설정 확인 및 변경 (기본: show)
   report [인자...]                    KPI 및 진행 시간 보고서 생성
+  board [--no-open]                   작업 현황판을 로컬 브라우저로 엽니다 (보기 전용)
+  worktree [status|clean] [--base <기준>] [--delete-branch] [--apply] [--json]
+                                      연결된 git 작업 폴더 상태 확인 · 정리 (별칭: wt)
 """
 
 _MODELS_SUBCOMMANDS = frozenset({"show", "check", "models", "set", "slots"})
@@ -1443,6 +1448,35 @@ def cmd_report(argv: list[str]) -> int:
     return _run_script("harness/kpi.py", argv)
 
 
+def cmd_board(argv: list[str]) -> int:
+    no_open = False
+    live_quota = False
+    for arg in argv:
+        if arg in ("-h", "--help"):
+            print("사용법: python harness/cli.py board [--no-open] [--live-quota]")
+            print("  --no-open     브라우저를 자동으로 열지 않습니다")
+            print("  --live-quota  Claude/Gemini(AGY) 실시간 한도 조회를 켭니다 (기본은 자격 증명·외부 요청 없음, 로컬 기록만 집계)")
+            return 0
+        if arg == "--no-open":
+            no_open = True
+        elif arg == "--live-quota":
+            live_quota = True
+        else:
+            print(f"오류: 알 수 없는 옵션입니다: {arg}", file=sys.stderr)
+            print("사용법: python harness/cli.py board [--no-open] [--live-quota]", file=sys.stderr)
+            return 2
+    if live_quota:
+        os.environ["HARNESS_BOARD_QUOTA_LIVE"] = "1"
+    _ensure_harness_path()
+    import board
+
+    return board.serve(ROOT, open_browser=not no_open, requested_live_quota=live_quota)
+
+
+def cmd_worktree(argv: list[str]) -> int:
+    return _run_script("harness/worktree_clean.py", argv)
+
+
 def main(argv: list[str] | None = None) -> int:
     _configure_stdio()
     args = sys.argv[1:] if argv is None else list(argv)
@@ -1472,6 +1506,9 @@ def main(argv: list[str] | None = None) -> int:
         "upgrade": cmd_upgrade,
         "models": cmd_models,
         "report": cmd_report,
+        "board": cmd_board,
+        "worktree": cmd_worktree,
+        "wt": cmd_worktree,
     }
     handler = handlers.get(sub)
     if handler is None:

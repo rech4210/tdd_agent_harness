@@ -86,6 +86,21 @@ def ga(repo: Path) -> tuple[int, list[str]]:
         return p.returncode, [f"(JSON 아님) {p.stdout[:200]} {p.stderr[:200]}"]
 
 
+def ga_full(repo: Path) -> tuple[int, dict]:
+    p = subprocess.run(
+        [sys.executable, "harness/check_assignments.py"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    try:
+        data = json.loads(p.stdout)
+        return p.returncode, data if isinstance(data, dict) else {"error": f"(JSON 객체 아님) {p.stdout[:200]}"}
+    except json.JSONDecodeError:
+        return p.returncode, {"error": f"(JSON 아님) {p.stdout[:200]} {p.stderr[:200]}"}
+
+
 def set_wo(repo: Path, family_line: str | None) -> None:
     d = repo / "work_orders"
     if family_line is None:
@@ -184,6 +199,220 @@ def delegation_cases() -> list[tuple[str, bool, str]]:
     return out
 
 
+def slices_warning_cases() -> list[tuple[str, bool, str]]:
+    """config/slices.toml 누락 · 과대/과소 변이 범위 비차단 경고 사례 (WO-H285)."""
+    out: list[tuple[str, bool, str]] = []
+    repo = make_repo()
+    try:
+        assign_file = repo / "config" / "assignments.toml"
+        slices_file = repo / "config" / "slices.toml"
+        pkg_dir = repo / "src" / "pkg"
+        pkg_dir.mkdir(parents=True)
+        (pkg_dir / "__init__.py").write_text("", encoding="utf-8", newline="\n")
+        (pkg_dir / "a.py").write_text("def a() -> int:\n    return 1\n", encoding="utf-8", newline="\n")
+        (pkg_dir / "b.py").write_text("def b() -> int:\n    return 2\n", encoding="utf-8", newline="\n")
+
+        # S01: slices.toml 없음 → 기존 동작 동일 (경고 0건, passed=True, rc=0)
+        code, data = ga_full(repo)
+        ok = (
+            code == 0
+            and data.get("passed") is True
+            and data.get("violations") == []
+            and data.get("warnings") == []
+        )
+        out.append(("S01 slices.toml 없음 → 경고 0건, passed=True", ok, str(data)))
+
+        # S02: slices.toml 파싱 오류 → 트레이스백 없이 기존 동작 유지 (경고 0건, passed=True, rc=0)
+        slices_file.write_text("[slice.S1\nbroken = [\n", encoding="utf-8", newline="\n")
+        code, data = ga_full(repo)
+        ok = (
+            code == 0
+            and data.get("passed") is True
+            and data.get("violations") == []
+            and data.get("warnings") == []
+        )
+        out.append(("S02 slices.toml 깨진 TOML → 트레이스백 없이 통과, 경고 0건", ok, str(data)))
+
+        # S03: 누락 경고 (assignments open, slices.toml 누락 → 경고 1건, passed=True, rc=0)
+        slices_file.write_text("# empty slices\n", encoding="utf-8", newline="\n")
+        code, data = ga_full(repo)
+        warns = data.get("warnings", [])
+        ok = (
+            code == 0
+            and data.get("passed") is True
+            and data.get("violations") == []
+            and len(warns) == 1
+            and warns[0].startswith("[슬라이스]")
+            and "S1" in warns[0]
+        )
+        out.append(("S03 assignments open, slices 누락 → 경고 1건, passed=True", ok, str(data)))
+
+        # S04: 누락 경고 (명시적 status 없는 활성 슬라이스 → 경고 1건, passed=True, rc=0)
+        assign_no_status = """
+[slice.S1]
+test_author = "codex"
+implementer = "agy"
+reviewer = "claude"
+"""
+        assign_file.write_text(assign_no_status, encoding="utf-8", newline="\n")
+        code, data = ga_full(repo)
+        warns = data.get("warnings", [])
+        ok = (
+            code == 0
+            and data.get("passed") is True
+            and data.get("violations") == []
+            and len(warns) == 1
+            and warns[0].startswith("[슬라이스]")
+            and "S1" in warns[0]
+        )
+        out.append(("S04 명시적 status 없는 활성 슬라이스 누락 → 경고 1건, passed=True", ok, str(data)))
+
+        assign_file.write_text(ASSIGN_OK, encoding="utf-8", newline="\n")
+
+        # S05: 과대 스코프 경고 (files=[src/pkg/a.py], src/pkg/b.py 존재, source_paths=[src/pkg/] → 경고 1건)
+        slices_file.write_text(
+            '[slice.S1]\n'
+            'files = ["src/pkg/a.py"]\n\n'
+            '[slice.S1.mutation_config]\n'
+            'source_paths = ["src/pkg/"]\n',
+            encoding="utf-8",
+            newline="\n",
+        )
+        code, data = ga_full(repo)
+        warns = data.get("warnings", [])
+        ok = (
+            code == 0
+            and data.get("passed") is True
+            and data.get("violations") == []
+            and len(warns) == 1
+            and warns[0].startswith("[변이 범위 과대]")
+            and "S1" in warns[0]
+            and "src/pkg/b.py" in warns[0]
+        )
+        out.append(("S05 과대 스코프 (source_paths=[src/pkg/], b.py 존재) → 경고 1건, passed=True", ok, str(data)))
+
+        # S06: 과소 스코프 경고 (files=[src/pkg/a.py, src/pkg/b.py], source_paths=[src/pkg/a.py] → 경고 1건)
+        slices_file.write_text(
+            '[slice.S1]\n'
+            'files = ["src/pkg/a.py", "src/pkg/b.py"]\n\n'
+            '[slice.S1.mutation_config]\n'
+            'source_paths = ["src/pkg/a.py"]\n',
+            encoding="utf-8",
+            newline="\n",
+        )
+        code, data = ga_full(repo)
+        warns = data.get("warnings", [])
+        ok = (
+            code == 0
+            and data.get("passed") is True
+            and data.get("violations") == []
+            and len(warns) == 1
+            and warns[0].startswith("[변이 범위 과소]")
+            and "S1" in warns[0]
+            and "src/pkg/b.py" in warns[0]
+        )
+        out.append(("S06 과소 스코프 (files=[a.py, b.py], source_paths=[a.py]) → 경고 1건, passed=True", ok, str(data)))
+
+        # S07: 정상 범위 (파일 일치 · 전체 포함 · __init__.py 제외 · 구분자 정규화 · glob 안전) → 경고 0건
+        assign_multi_ok = """
+[slice.S1]
+status = "open"
+test_author = "codex"
+implementer = "agy"
+reviewer = "claude"
+
+[slice.S2]
+status = "open"
+test_author = "codex"
+implementer = "agy"
+reviewer = "claude"
+
+[slice.S3]
+status = "open"
+test_author = "codex"
+implementer = "agy"
+reviewer = "claude"
+
+[slice.S4]
+status = "open"
+test_author = "codex"
+implementer = "agy"
+reviewer = "claude"
+"""
+        assign_file.write_text(assign_multi_ok, encoding="utf-8", newline="\n")
+        slices_file.write_text(
+            '[slice.S1]\n'
+            'files = ["src/pkg/a.py", "src/pkg/__init__.py"]\n'
+            '[slice.S1.mutation_config]\n'
+            'source_paths = ["src\\\\pkg\\\\a.py"]\n\n'
+            '[slice.S2]\n'
+            'files = ["src/pkg/a.py", "src/pkg/b.py"]\n'
+            '[slice.S2.mutation_config]\n'
+            'source_paths = ["src/pkg/"]\n\n'
+            '[slice.S3]\n'
+            'files = ["src/pkg/**/*.py"]\n'
+            '[slice.S3.mutation_config]\n'
+            'source_paths = ["src/pkg/"]\n\n'
+            '[slice.S4]\n'
+            'files = ["src/pkg/a.py"]\n',
+            encoding="utf-8",
+            newline="\n",
+        )
+        code, data = ga_full(repo)
+        ok = (
+            code == 0
+            and data.get("passed") is True
+            and data.get("violations") == []
+            and data.get("warnings") == []
+        )
+        out.append(("S07 정상 범위 · mutation_config 생략 · __init__.py/glob 안전 → 경고 0건", ok, str(data)))
+
+        # S08: closed 슬라이스는 누락 · 과대 · 과소 모두 경고 0건
+        assign_closed = """
+[slice.S_MISS]
+status = "closed"
+test_author = "codex"
+implementer = "agy"
+reviewer = "claude"
+
+[slice.S_WIDE]
+status = "closed"
+test_author = "codex"
+implementer = "agy"
+reviewer = "claude"
+
+[slice.S_NARROW]
+status = "closed"
+test_author = "codex"
+implementer = "agy"
+reviewer = "claude"
+"""
+        assign_file.write_text(assign_closed, encoding="utf-8", newline="\n")
+        slices_file.write_text(
+            '[slice.S_WIDE]\n'
+            'files = ["src/pkg/a.py"]\n'
+            '[slice.S_WIDE.mutation_config]\n'
+            'source_paths = ["src/pkg/"]\n\n'
+            '[slice.S_NARROW]\n'
+            'files = ["src/pkg/a.py", "src/pkg/b.py"]\n'
+            '[slice.S_NARROW.mutation_config]\n'
+            'source_paths = ["src/pkg/a.py"]\n',
+            encoding="utf-8",
+            newline="\n",
+        )
+        code, data = ga_full(repo)
+        ok = (
+            code == 0
+            and data.get("passed") is True
+            and data.get("violations") == []
+            and data.get("warnings") == []
+        )
+        out.append(("S08 closed 슬라이스 (누락 · 과대 · 과소) → 경고 0건, passed=True", ok, str(data)))
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+    return out
+
+
 def main() -> int:
     results: list[tuple[str, bool, str]] = []
     repo = make_repo()
@@ -237,6 +466,7 @@ def main() -> int:
         shutil.rmtree(repo, ignore_errors=True)
 
     results.extend(delegation_cases())
+    results.extend(slices_warning_cases())
 
     failed = [r for r in results if not r[1]]
     for name, ok, detail in results:

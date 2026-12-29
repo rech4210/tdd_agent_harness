@@ -15,6 +15,7 @@ Core 는 정규화된 결과에 판정 규칙(임계값, 분기 없는 파일 �
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import inspect
 import json
@@ -33,6 +34,14 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 from adapter_loader import load_adapter
+try:
+    import live_runs
+except Exception:  # 보기 전용 기록이 판정을 막지 않는다 (WO-H251)
+    live_runs = None  # type: ignore[assignment]
+try:
+    import test_priority
+except Exception:  # 우선순위 기록 · 계획은 실패해도 판정을 막지 않는다 (WO-H291)
+    test_priority = None  # type: ignore[assignment]
 from events import current_base_tag_record, log_event, now_utc, read_events, review_scope, wo_test_lock_indices
 from evidence import check_dirty
 from arch import check_architecture
@@ -66,6 +75,10 @@ GATE_ENV: dict[str, str] = {}
 FULL_NOTICE = ("GT 를 슬라이스 범위 없이 돌립니다(릴리스 기준) — 명세의 모든 요구를 보고 deferred 를 허용하지 않습니다."
                " 슬라이스 범위로 판정하려면 --slice <ID> (config/slices.toml)")
 LAST_MUTATION: dict | None = None
+LAST_MUTATION_STAGING: str | None = None
+LAST_G6_TIMEOUT_MUTANTS: list[str] | None = None
+LAST_G6_TIMEOUT_MUTANTS_TOTAL: int | None = None
+LAST_G6_TIMEOUT_RECHECK: dict | None = None
 LAST_PER_TEST: dict | None = None
 LAST_ADMISSION: dict | None = None
 LAST_GT_ADMISSION: dict | None = None
@@ -74,6 +87,7 @@ LAST_G6_REUSE: str | None = None
 LAST_G6_INCREMENTAL: dict | None = None
 LAST_G6_SURVIVED_RECORDS: list[dict] | None = None
 LAST_G6_SURVIVED_SUMMARY: dict | None = None
+LAST_G6_COST_DIAGNOSTICS: dict | None = None
 LAST_RUN_ENV_ERROR: bool = False
 
 
@@ -119,8 +133,13 @@ def _is_protected_report(path_str: str) -> bool:
         return False
 
 
-def proc_env() -> dict[str, str]:
-    return {**os.environ, **GATE_ENV, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
+def proc_env(extra_env: dict[str, str] | None = None) -> dict[str, str]:
+    env = {**os.environ, **GATE_ENV, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
+    # 기본 판정 게이트는 외부 환경변수로 우선순위 재정렬이 유입되지 않도록 차단한다 (WO-H291)
+    env.pop("HARNESS_TEST_PRIORITY_FILE", None)
+    if extra_env:
+        env.update(extra_env)
+    return env
 
 
 def resolve(cmd: list[str]) -> list[str]:
@@ -130,14 +149,28 @@ def resolve(cmd: list[str]) -> list[str]:
     return ADAPTER.resolve_command(cmd)
 
 
-def run_capture_full(cmd: list[str], cwd: Path | None = None) -> tuple[int, str]:
+def run_capture_full(
+    cmd: list[str],
+    cwd: Path | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> tuple[int, str]:
     """종료 코드와 출력 전체(stdout + stderr)를 잘라내지 않고 반환한다."""
     work_dir = cwd or ROOT
     name = cmd[0] if cmd else "?"
     try:
         cmd = resolve(cmd)
         name = cmd[0]
-        p = subprocess.run(cmd, cwd=work_dir, capture_output=True, env=proc_env())
+        env = proc_env(extra_env)
+        if extra_env and extra_env.get("HARNESS_TEST_PRIORITY_FILE"):
+            prep_env = getattr(ADAPTER, "prepare_command_env", None)
+            if callable(prep_env):
+                try:
+                    updated = prep_env(cmd, env)
+                    if isinstance(updated, dict):
+                        env = updated
+                except Exception:
+                    pass
+        p = subprocess.run(cmd, cwd=work_dir, capture_output=True, env=env)
     except OSError as e:
         # WO-H196 F2: 실행하지 못하면 트레이스백으로 실행 전체를 죽이지 않고 그 게이트만 실패시킨다 (127 = 명령 없음).
         # 호출자(변이 게이트 등)는 127 을 '판정 불가' 로 다룬다 — 남은 산출물로 통과시키지 않는다
@@ -153,10 +186,17 @@ def run_capture_full(cmd: list[str], cwd: Path | None = None) -> tuple[int, str]
     return p.returncode, out_s + sep + err_s
 
 
-def run(cmd: list[str], cwd: Path | None = None) -> tuple[int, str]:
-    rc, combined = run_capture_full(cmd, cwd)
+def run(
+    cmd: list[str],
+    cwd: Path | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> tuple[int, str]:
+    rc, combined = run_capture_full(cmd, cwd, extra_env=extra_env)
     tail = combined.strip().splitlines()[-30:]
     return rc, "\n".join(tail)
+
+
+_DEFAULT_RUN = run
 
 
 def run_full(cmd: list[str], cwd: Path | None = None) -> str:
@@ -502,10 +542,42 @@ def _collect_stale_warnings(wo: str, role: str, base_sha: str) -> list[str]:
     return warnings
 
 
+def _resolve_slice_dep_closed_sha(
+    slice_id: str,
+    sl: dict,
+    slices_all: dict,
+    gates_doc: dict,
+    base_sha: str,
+    test_scope,
+) -> str:
+    """슬라이스의 선행 closed 태그 단일 기준 SHA 를 반환한다(없거나 병합/부모 기준이면 빈 문자열)."""
+    if not slice_id or not isinstance(sl, dict) or not sl.get("depends"):
+        return ""
+    dep_b, dep_s, dep_e = resolve_admission_base(
+        ROOT,
+        explicit_opt="",
+        slice_id=slice_id,
+        sl={k: v for k, v in sl.items() if k != "admission_base"},
+        slices_dict=slices_all,
+        gates_doc=gates_doc,
+        lock_commit=base_sha,
+        test_scope=test_scope,
+    )
+    if (
+        dep_e is None
+        and isinstance(dep_b, str)
+        and dep_b.strip()
+        and str(dep_s or "").startswith("dep_closed_tag:")
+    ):
+        return dep_b.strip().lower()
+    return ""
+
+
 def traceability_gate(gate: dict) -> tuple[bool, str]:
     """SDD 통합: 명세의 요구 ID ↔ 테스트 머리말 guards 양방향 대조, 가정 승격 검사 + 새 테스트 함수 ID 입장 검사 (1-A 1단계)."""
     global LAST_ADMISSION, LAST_GT_ADMISSION
     LAST_ADMISSION = None
+    LAST_GT_ADMISSION = None
     ok, bad, notes = check_traceability(gate, ROOT)
     lines = bad[:40] + notes
 
@@ -526,28 +598,112 @@ def traceability_gate(gate: dict) -> tuple[bool, str]:
             test_scope=gate.get("_admission_test_scope") or None,
         )
         raw_new = adm_doc.get("new_tests", []) if isinstance(adm_doc, dict) else []
-        new_test_ids = [
-            str(it.get("test") or "").strip()
+        new_test_items = [
+            {
+                "test": str(it.get("test") or "").strip(),
+                "ids": list(it.get("ids") or []) if isinstance(it.get("ids"), list) else [],
+                "basis": it.get("basis"),
+                "anchors": list(it.get("anchors") or []) if isinstance(it.get("anchors"), list) else [],
+                "basis_detail": str(it.get("basis_detail") or ""),
+            }
             for it in raw_new
             if isinstance(it, dict) and str(it.get("test") or "").strip()
         ]
+        new_test_ids = [it["test"] for it in new_test_items]
         new_cnt = len(raw_new)
-        LAST_ADMISSION = {
-            "stage": "GT",
-            "base_sha": gt_base_raw,
-            "base_source": gt_base_src,
-            "new_tests_count": new_cnt,
-            "new_test_ids": new_test_ids,
-            "passed": adm_rc == 0,
-        }
-        LAST_GT_ADMISSION = dict(LAST_ADMISSION)
-        lines.append(
-            f"[새 테스트 입장(GT)] 기준 {gt_base_raw} ({gt_base_src}), 새 테스트 {new_cnt}개 — {'통과' if adm_rc == 0 else '실패'}"
-        )
-        if adm_rc != 0:
-            ok = False
-            lines.append(adm_sum)
-            bad = [*bad, adm_sum]
+        gt_blocked = False
+        if gate.get("_gt_role") == "implementer" and bool(gate.get("_gt_slice")) and new_cnt == 0:
+            gt_scope = gate.get("_admission_test_scope") or None
+            prior_gt_cnt, prior_gt_base = _prior_gt_new_tests(
+                str(gate.get("_gt_slice") or ""),
+                str(gate.get("_gt_wo") or ""),
+                gt_base_src,
+                test_scope=gt_scope,
+            )
+            if prior_gt_cnt > 0:
+                mm_msg = (
+                    f"[새 테스트 입장(GT)] 기준 {gt_base_raw} ({gt_base_src}) 불일치: "
+                    f"앞선 GT(기준 {prior_gt_base[:10] or '?'})에서는 새 테스트 {prior_gt_cnt}개가 있었으나 "
+                    f"구현 판정 GT 기준에서는 0개로 계산되었습니다 — --admission-base <시험 작성 전 커밋> 을 명시하세요"
+                )
+                LAST_ADMISSION = {
+                    "stage": "GT",
+                    "base_sha": gt_base_raw,
+                    "base_source": gt_base_src,
+                    "new_tests_count": 0,
+                    "new_test_ids": [],
+                    "new_tests": [],
+                    "prior_gt_new_tests": prior_gt_cnt,
+                    "error": mm_msg,
+                    "passed": False,
+                }
+                LAST_GT_ADMISSION = dict(LAST_ADMISSION)
+                ok = False
+                lines.append(mm_msg)
+                bad = [*bad, mm_msg]
+                gt_blocked = True
+            else:
+                already, test_commit = check_admission_base_already_contains_tests(
+                    ROOT, gt_base_raw, test_scope=gt_scope
+                )
+                dep_closed_sha = str(gate.get("_dep_closed_base_sha") or "").strip().lower()
+                is_dep_closed_explicit = (
+                    bool(dep_closed_sha)
+                    and gt_base_src.startswith("explicit:")
+                    and gt_base_raw.strip().lower() == dep_closed_sha
+                )
+                if already and (
+                    gt_base_src.startswith("dep_closed_merge:")
+                    or (gt_base_src.startswith("explicit:") and not is_dep_closed_explicit)
+                    or (
+                        gt_base_src.startswith("lock_parent:")
+                        and test_commit == gt_base_raw
+                        and subprocess.run(
+                            ["git", "rev-parse", "-q", "--verify", f"{gt_base_raw}^1^{{commit}}"],
+                            cwd=ROOT,
+                            capture_output=True,
+                        ).returncode == 0
+                    )
+                ):
+                    alr_msg = (
+                        f"[새 테스트 입장(GT)] 입장 기준 {gt_base_raw[:10]} ({gt_base_src}) 에 "
+                        f"범위 안 테스트 파일이 이미 모두 있습니다 — 확인: "
+                        f"git merge-base --is-ancestor {gt_base_raw[:10]} {test_commit or 'HEAD'}; "
+                        f"시험 작성 전 커밋을 --admission-base 로 명시하세요"
+                    )
+                    LAST_ADMISSION = {
+                        "stage": "GT",
+                        "base_sha": gt_base_raw,
+                        "base_source": gt_base_src,
+                        "new_tests_count": 0,
+                        "new_test_ids": [],
+                        "new_tests": [],
+                        "error": alr_msg,
+                        "passed": False,
+                    }
+                    LAST_GT_ADMISSION = dict(LAST_ADMISSION)
+                    ok = False
+                    lines.append(alr_msg)
+                    bad = [*bad, alr_msg]
+                    gt_blocked = True
+        if not gt_blocked:
+            LAST_ADMISSION = {
+                "stage": "GT",
+                "base_sha": gt_base_raw,
+                "base_source": gt_base_src,
+                "new_tests_count": new_cnt,
+                "new_test_ids": new_test_ids,
+                "new_tests": new_test_items,
+                "passed": adm_rc == 0,
+            }
+            LAST_GT_ADMISSION = dict(LAST_ADMISSION)
+            lines.append(
+                f"[새 테스트 입장(GT)] 기준 {gt_base_raw} ({gt_base_src}), 새 테스트 {new_cnt}개 — {'통과' if adm_rc == 0 else '실패'}"
+            )
+            if adm_rc != 0:
+                ok = False
+                lines.append(adm_sum)
+                bad = [*bad, adm_sum]
     id_warnings = _collect_test_id_warnings(gate)
     if id_warnings:
         lines.extend(id_warnings)
@@ -1193,15 +1349,21 @@ def _classify_survived_mutants(
 
 
 def mutation_gate(gate: dict) -> tuple[bool, str]:
-    global LAST_MUTATION, LAST_PER_TEST, LAST_ADMISSION, LAST_G6_ADMISSION, LAST_G6_REUSE, LAST_G6_INCREMENTAL
-    global LAST_G6_SURVIVED_RECORDS, LAST_G6_SURVIVED_SUMMARY
+    global LAST_MUTATION, LAST_MUTATION_STAGING, LAST_G6_TIMEOUT_MUTANTS, LAST_G6_TIMEOUT_MUTANTS_TOTAL, LAST_G6_TIMEOUT_RECHECK
+    global LAST_PER_TEST, LAST_ADMISSION, LAST_G6_ADMISSION, LAST_G6_REUSE, LAST_G6_INCREMENTAL
+    global LAST_G6_SURVIVED_RECORDS, LAST_G6_SURVIVED_SUMMARY, LAST_G6_COST_DIAGNOSTICS
     LAST_MUTATION = None
+    LAST_MUTATION_STAGING = None
+    LAST_G6_TIMEOUT_MUTANTS = None
+    LAST_G6_TIMEOUT_MUTANTS_TOTAL = None
+    LAST_G6_TIMEOUT_RECHECK = None
     LAST_PER_TEST = None
     LAST_ADMISSION = None
     LAST_G6_REUSE = None
     LAST_G6_INCREMENTAL = None
     LAST_G6_SURVIVED_RECORDS = None
     LAST_G6_SURVIVED_SUMMARY = None
+    LAST_G6_COST_DIAGNOSTICS = None
     if gate.get("mutation_config_error"):
         return False, str(gate["mutation_config_error"])
     inject_line = ""
@@ -1298,7 +1460,15 @@ def mutation_gate(gate: dict) -> tuple[bool, str]:
                 )
                 if already:
                     verify_cmd = f"git merge-base --is-ancestor {str(adm_base)[:10]} {test_commit or 'HEAD'}"
-                    if adm_src.startswith(("explicit:", "dep_closed_merge:")):
+                    dep_closed_sha = str(gate.get("_dep_closed_base_sha") or "").strip().lower()
+                    is_dep_closed_explicit = (
+                        bool(dep_closed_sha)
+                        and adm_src.startswith("explicit:")
+                        and str(adm_base).strip().lower() == dep_closed_sha
+                    )
+                    if adm_src.startswith("dep_closed_merge:") or (
+                        adm_src.startswith("explicit:") and not is_dep_closed_explicit
+                    ):
                         LAST_ADMISSION = {
                             "stage": "G6",
                             "base_sha": str(adm_base),
@@ -1344,9 +1514,29 @@ def _mutation_gate_body(
     pre_warns: list[str],
     test_scope,
 ) -> tuple[bool, str]:
-    global LAST_MUTATION, LAST_PER_TEST, LAST_ADMISSION, LAST_G6_ADMISSION, LAST_G6_REUSE, LAST_G6_INCREMENTAL
-    global LAST_G6_SURVIVED_RECORDS, LAST_G6_SURVIVED_SUMMARY, LAST_RUN_ENV_ERROR
+    global LAST_MUTATION, LAST_MUTATION_STAGING, LAST_G6_TIMEOUT_MUTANTS, LAST_G6_TIMEOUT_MUTANTS_TOTAL, LAST_G6_TIMEOUT_RECHECK
+    global LAST_PER_TEST, LAST_ADMISSION, LAST_G6_ADMISSION, LAST_G6_REUSE, LAST_G6_INCREMENTAL
+    global LAST_G6_SURVIVED_RECORDS, LAST_G6_SURVIVED_SUMMARY, LAST_G6_COST_DIAGNOSTICS, LAST_RUN_ENV_ERROR
+    if run is _DEFAULT_RUN:
+        gate["_run_full"] = run_capture_full
+    else:
+        gate.pop("_run_full", None)
     result = ADAPTER.run_mutation(gate, run, GATE_ENV)
+    staging_raw = result.get("staging")
+    staging_val = staging_raw.strip() if isinstance(staging_raw, str) and staging_raw.strip() else None
+    LAST_MUTATION_STAGING = staging_val
+    raw_tm = result.get("timeout_mutants")
+    raw_tm_total = result.get("timeout_mutants_total")
+    timeout_mutants_val: list[str] | None = (
+        [x.strip() for x in raw_tm[:50] if isinstance(x, str) and x.strip()]
+        if isinstance(raw_tm, list)
+        else None
+    )
+    timeout_mutants_total_val: int | None = (
+        raw_tm_total
+        if type(raw_tm_total) is int and raw_tm_total >= 0
+        else (len(timeout_mutants_val) if timeout_mutants_val is not None else None)
+    )
     fallback_raw = result.get("fallback_reason")
     fallback_line = (
         f"실행 환경 폴백: {fallback_raw.strip()}"
@@ -1385,6 +1575,8 @@ def _mutation_gate_body(
     denom = detected + undetected
     timeout_recheck_info: dict | None = None
     timeout_v = s.get("timeout", 0)
+    pre_recheck_timeout_v = timeout_v if type(timeout_v) is int else None
+    focus_active_flag = bool(result.get("focus_active") is True)
     killed_v = s.get("killed", 0)
     if (
         type(timeout_v) is int
@@ -1426,6 +1618,24 @@ def _mutation_gate_body(
                         for k in ("rechecked", "still_timeout", "became_survived", "became_killed")
                         if type(recheck.get(k)) is int
                     }
+                    raw_items = recheck.get("items")
+                    if isinstance(raw_items, list):
+                        timeout_recheck_info["items"] = [
+                            {
+                                "id": it["id"].strip(),
+                                "outcome": it["outcome"].strip(),
+                                "seconds": round(max(0.0, float(it["seconds"])), 3),
+                            }
+                            for it in raw_items[:50]
+                            if isinstance(it, dict)
+                            and isinstance(it.get("id"), str)
+                            and it["id"].strip()
+                            and isinstance(it.get("outcome"), str)
+                            and it["outcome"].strip()
+                            and isinstance(it.get("seconds"), (int, float))
+                            and not isinstance(it.get("seconds"), bool)
+                            and math.isfinite(float(it["seconds"]))
+                        ]
     total = s.get("total", denom)
     counts = {
         "total": total,
@@ -1439,6 +1649,60 @@ def _mutation_gate_body(
         counts["suspicious"] = suspicious
     # 정수가 아닌 집계(실수 · bool)는 잘라 저장하지 않는다 — 비교 근거로 쓸 수 없으면 집계 없음 (WO-H80 리드 보정, 경계 사례 R01)
     LAST_MUTATION = counts if (suspicious_ok_int and all(type(v) is int for v in counts.values())) else None
+    if (
+        timeout_mutants_val is None
+        and isinstance(timeout_recheck_info, dict)
+        and isinstance(timeout_recheck_info.get("items"), list)
+    ):
+        timeout_mutants_val = [it["id"] for it in timeout_recheck_info["items"][:50]]
+        timeout_mutants_total_val = (
+            timeout_recheck_info["rechecked"]
+            if type(timeout_recheck_info.get("rechecked")) is int
+            else len(timeout_mutants_val)
+        )
+    if timeout_mutants_val is not None:
+        LAST_G6_TIMEOUT_MUTANTS = list(timeout_mutants_val)
+        LAST_G6_TIMEOUT_MUTANTS_TOTAL = (
+            timeout_mutants_total_val
+            if type(timeout_mutants_total_val) is int
+            else len(timeout_mutants_val)
+        )
+    if timeout_recheck_info:
+        LAST_G6_TIMEOUT_RECHECK = copy.deepcopy(timeout_recheck_info)
+
+    cost_diag_line = ""
+    cost_diag_fn = getattr(ADAPTER, "collect_mutation_cost_diagnostics", None)
+    if callable(cost_diag_fn):
+        recheck_applied_flag = bool(isinstance(timeout_recheck_info, dict))
+        post_recheck_timeout_v = (
+            s.get("timeout")
+            if recheck_applied_flag and type(s.get("timeout")) is int
+            else None
+        )
+        try:
+            raw_diag = cost_diag_fn(
+                gate,
+                focus_active=focus_active_flag,
+                incremental=LAST_G6_INCREMENTAL,
+                recheck_applied=recheck_applied_flag,
+                timeout_before_recheck=pre_recheck_timeout_v,
+                timeout_after_recheck=post_recheck_timeout_v,
+            )
+            if not isinstance(raw_diag, dict):
+                raise ValueError("비용 진단 반환값이 객체가 아님")
+            json.dumps(raw_diag, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            LAST_G6_COST_DIAGNOSTICS = raw_diag
+        except Exception as exc:
+            safe_reason = f"{type(exc).__name__}: {exc}".encode("utf-8", errors="replace").decode("utf-8")
+            LAST_G6_COST_DIAGNOSTICS = {
+                "schema": 1,
+                "status": "unmeasured",
+                "reason": safe_reason,
+                "summary_line": "비용 진단: 미측정 (수집 오류)",
+            }
+        s_line = LAST_G6_COST_DIAGNOSTICS.get("summary_line")
+        if isinstance(s_line, str) and s_line.strip() and not s_line.strip().startswith("경고:"):
+            cost_diag_line = s_line.strip()
 
     def _format_suspicious_lines() -> list[str]:
         extra: list[str] = []
@@ -1505,6 +1769,8 @@ def _mutation_gate_body(
     if suspicious_pos:
         summary_parts.append(f"suspicious {suspicious}")
     summary_parts.append(f"규칙으로 제외 {len(excluded)}")
+    if staging_val is not None:
+        summary_parts.append(f"실행={staging_val}")
     lines = [
         ", ".join(summary_parts),
         "살아남은 변이 목록은 어댑터의 변이 도구로 보고, 테스트 작성자에게 넘긴다 (구현자 아님)",
@@ -1614,6 +1880,8 @@ def _mutation_gate_body(
                                 )
                             if id_warnings:
                                 lines.extend(id_warnings)
+                            if cost_diag_line:
+                                lines.append(cost_diag_line)
                             return False, "\n".join(lines)
 
             cache_key, cache_err = _compute_g6_cache_key(gate)
@@ -1675,6 +1943,8 @@ def _mutation_gate_body(
                     err_text = pt_raw["error"]
                     if fallback_line:
                         err_text = f"{err_text}\n{fallback_line}"
+                    if cost_diag_line:
+                        err_text = f"{err_text}\n{cost_diag_line}"
                     return False, _with_inject(err_text)
                 try:
                     pt_doc = build_per_test_report(
@@ -1686,6 +1956,8 @@ def _mutation_gate_body(
                     err_text = f"테스트별 변이 보고서 조립 실패: {exc}"
                     if fallback_line:
                         err_text = f"{err_text}\n{fallback_line}"
+                    if cost_diag_line:
+                        err_text = f"{err_text}\n{cost_diag_line}"
                     return False, _with_inject(err_text)
                 if cache_file is not None:
                     try:
@@ -1827,6 +2099,8 @@ def _mutation_gate_body(
                     lines.append(f"  - {x.get('id', '')}{pv} — 이전 판정 {x['prev_run']}에서도 생존")
     if id_warnings:
         lines.extend(id_warnings)
+    if cost_diag_line:
+        lines.append(cost_diag_line)
     return passed, "\n".join(lines)
 
 
@@ -1873,6 +2147,18 @@ def gate_result(gate: dict, passed, seconds: float, detail: str) -> dict:
     }
     if gate.get("kind") == "mutation" and isinstance(LAST_MUTATION, dict):
         entry["mutation"] = dict(LAST_MUTATION)
+    if gate.get("kind") == "mutation":
+        if isinstance(LAST_MUTATION_STAGING, str) and LAST_MUTATION_STAGING:
+            entry["staging"] = LAST_MUTATION_STAGING
+        if isinstance(LAST_G6_TIMEOUT_MUTANTS, list):
+            entry["timeout_mutants"] = list(LAST_G6_TIMEOUT_MUTANTS)
+            entry["timeout_mutants_total"] = (
+                LAST_G6_TIMEOUT_MUTANTS_TOTAL
+                if type(LAST_G6_TIMEOUT_MUTANTS_TOTAL) is int
+                else len(LAST_G6_TIMEOUT_MUTANTS)
+            )
+        if isinstance(LAST_G6_TIMEOUT_RECHECK, dict):
+            entry["timeout_recheck"] = copy.deepcopy(LAST_G6_TIMEOUT_RECHECK)
     if gate.get("kind") == "mutation" and isinstance(LAST_G6_INCREMENTAL, dict):
         entry["incremental"] = dict(LAST_G6_INCREMENTAL)
     if gate.get("kind") == "mutation" and LAST_G6_SURVIVED_RECORDS:
@@ -1881,6 +2167,8 @@ def gate_result(gate: dict, passed, seconds: float, detail: str) -> dict:
             entry["survived_summary"] = dict(LAST_G6_SURVIVED_SUMMARY)
     if gate.get("kind") == "mutation" and isinstance(LAST_PER_TEST, dict):
         entry["per_test"] = dict(LAST_PER_TEST)
+    if gate.get("kind") == "mutation" and isinstance(LAST_G6_COST_DIAGNOSTICS, dict):
+        entry["cost_diagnostics"] = copy.deepcopy(LAST_G6_COST_DIAGNOSTICS)
     if gate.get("kind") in ("traceability", "mutation") and isinstance(LAST_ADMISSION, dict):
         entry["admission"] = dict(LAST_ADMISSION)
     return entry
@@ -1925,6 +2213,223 @@ def count_failed_cases(path: str | Path) -> int | None:
         return None
 
 
+def _is_ignored_priority_path(path_str: str) -> bool:
+    norm = path_str.strip().strip('"').replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if norm == "reports" or norm.startswith("reports/"):
+        return True
+    return "__pycache__" in norm.split("/")
+
+
+def _short_dirty_diff_hash(root: Path) -> str:
+    """작업 트리의 비-보고서 변경 지문을 짧은 해시로 계산한다 (깨끗하면 'clean', 실패 시 'unknown')."""
+    try:
+        st = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "status", "--porcelain"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if st.returncode != 0:
+            return "unknown"
+        dirty_lines: list[str] = []
+        untracked: list[str] = []
+        for raw in st.stdout.splitlines():
+            if len(raw) < 4:
+                continue
+            path_part = raw[3:].strip()
+            if " -> " in path_part:
+                p1, p2 = [x.strip() for x in path_part.split(" -> ", 1)]
+                if _is_ignored_priority_path(p1) and _is_ignored_priority_path(p2):
+                    continue
+            elif _is_ignored_priority_path(path_part):
+                continue
+            dirty_lines.append(raw)
+            if raw.startswith("?? "):
+                untracked.append(path_part.strip('"'))
+        if not dirty_lines:
+            return "clean"
+        h = hashlib.sha256()
+        h.update("\n".join(sorted(dirty_lines)).encode("utf-8", errors="replace"))
+        diff = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "diff", "HEAD", "--", ".", ":(exclude)reports"],
+            cwd=root,
+            capture_output=True,
+        )
+        if diff.returncode == 0 and diff.stdout:
+            h.update(b"\n--diff--\n")
+            h.update(diff.stdout)
+        for rel in sorted(untracked)[:64]:
+            fp = root / rel
+            if fp.is_file():
+                try:
+                    data = fp.read_bytes()[:65536]
+                except OSError:
+                    data = b""
+                h.update(b"\n--untracked:" + rel.encode("utf-8", errors="replace") + b"\n")
+                h.update(data)
+        return h.hexdigest()[:12]
+    except Exception:
+        return "unknown"
+
+
+def _changed_files_for_priority(root: Path, base_sha: str) -> list[str]:
+    """기준 커밋 이후 변경 · 미추적 파일 목록을 수집한다 (실패 시 빈 목록)."""
+    changed: list[str] = []
+    seen: set[str] = set()
+    try:
+        if base_sha:
+            p = subprocess.run(
+                ["git", "-c", "core.quotepath=false", "diff", "--name-only", base_sha],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if p.returncode == 0:
+                for line in p.stdout.splitlines():
+                    norm = line.strip().replace("\\", "/")
+                    if norm and not _is_ignored_priority_path(norm) and norm not in seen:
+                        seen.add(norm)
+                        changed.append(norm)
+        st = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "status", "--porcelain"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if st.returncode == 0:
+            for raw in st.stdout.splitlines():
+                if len(raw) < 4:
+                    continue
+                part = raw[3:].strip()
+                if " -> " in part:
+                    part = part.split(" -> ", 1)[1].strip()
+                norm = part.strip('"').replace("\\", "/")
+                if norm and not _is_ignored_priority_path(norm) and norm not in seen:
+                    seen.add(norm)
+                    changed.append(norm)
+    except Exception:
+        return []
+    return changed
+
+
+def _prepare_priority_plan_env(gate: dict, *, base_sha: str = "") -> tuple[dict[str, str] | None, Path | None]:
+    """opt-in(--fast-order) 실행 전 유효한 우선순위 이력이나 변경 파일이 있으면 임시 계획 JSON 을 만든다 (fail-open)."""
+    if test_priority is None or not gate.get("test_report"):
+        return None, None
+    tmp_path: Path | None = None
+    try:
+        hist_path = test_priority.default_history_path(ROOT)
+        changed = _changed_files_for_priority(ROOT, base_sha)
+        if not hist_path.is_file() and not changed:
+            return None, None
+        fd, tmp_name = tempfile.mkstemp(prefix="harness_test_priority_", suffix=".json")
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        if test_priority.write_priority_plan(tmp_path, hist_path, changed_files=changed):
+            return {"HARNESS_TEST_PRIORITY_FILE": str(tmp_path)}, tmp_path
+        tmp_path.unlink(missing_ok=True)
+        return None, None
+    except Exception:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+        return None, None
+
+
+def _record_test_priority_outcome(gate: dict, *, commit_sha: str, env_error: bool = False) -> bool:
+    """테스트 보고서(JUnit XML) 결과를 우선순위 이력에 기록한다. 실패해도 판정 결과를 바꾸지 않는다 (fail-open)."""
+    if test_priority is None or not gate.get("test_report"):
+        return False
+    try:
+        xml_path = ROOT / gate["test_report"]
+        if not xml_path.is_file():
+            return False
+        hist_path = test_priority.default_history_path(ROOT)
+        dirty_fp = _short_dirty_diff_hash(ROOT)
+        return bool(
+            test_priority.record_junit(
+                hist_path,
+                xml_path,
+                commit_sha=commit_sha or "unknown",
+                dirty_fp=dirty_fp,
+                env_error=env_error,
+            )
+        )
+    except Exception:
+        return False
+
+
+def _invoke_run_with_env(cmd: list[str], extra_env: dict[str, str] | None) -> tuple[int, str]:
+    """monkeypatch 된 run(cmd) 호환을 유지하면서 가능할 때만 extra_env 를 전달한다."""
+    if not extra_env:
+        return run(cmd)
+    if run is _DEFAULT_RUN:
+        return run(cmd, extra_env=extra_env)
+    try:
+        sig = inspect.signature(run)
+        if "extra_env" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        ):
+            return run(cmd, extra_env=extra_env)
+    except (TypeError, ValueError):
+        pass
+    return run(cmd)
+
+
+def _execute_command_gate(
+    gate: dict,
+    *,
+    base: str,
+    role: str,
+    slice_id: str = "",
+    commit_sha: str = "",
+    fast_order: bool = False,
+) -> tuple[bool, str]:
+    """명령형 게이트 실행 + test_report 가 있으면 이력 기록 훅을 적용한다.
+
+    기본 판정 경로(fast_order=False)는 테스트 순서를 절대 바꾸지 않고 우선순위 플러그인도 주입하지 않는다.
+    """
+    cmds = gate.get("cmds") or [gate["cmd"]]
+    passed, details = True, []
+    has_test_report = bool(gate.get("test_report"))
+    extra_env: dict[str, str] | None = None
+    plan_tmp: Path | None = None
+    if fast_order and has_test_report:
+        extra_env, plan_tmp = _prepare_priority_plan_env(gate, base_sha=base)
+    gate_env_error = False
+    try:
+        for cmd in cmds:
+            formatted = [c.format(base=base, role=role, slice=slice_id) for c in cmd]
+            code, out = _invoke_run_with_env(formatted, extra_env)
+            if code == 127:
+                gate_env_error = True
+            passed &= code == 0
+            details.append(f"$ {' '.join(formatted)}  → exit {code}\n{out}")
+    finally:
+        if plan_tmp is not None:
+            with contextlib.suppress(OSError):
+                plan_tmp.unlink(missing_ok=True)
+    if passed and has_test_report:
+        ok_report, summary = test_report_check(gate)
+        passed &= ok_report
+        details.append(summary)
+    if has_test_report and not fast_order:
+        _record_test_priority_outcome(
+            gate,
+            commit_sha=commit_sha,
+            env_error=gate_env_error or LAST_RUN_ENV_ERROR,
+        )
+    return passed, "\n".join(details)
+
+
 def _g0_json(g0: dict | None) -> dict:
     # C3: 출력 텍스트(잘릴 수 있음) 대신 G0 결과 파일을 읽는다. 파일이 없으면 예전 방식으로 읽는다
     g0_file = ROOT / "reports" / "g0_report.json"
@@ -1962,7 +2467,7 @@ def _extract_warning_lines(detail: str) -> list[str]:
     return out
 
 
-def main() -> int:
+def _main(live: dict) -> int:
     for _stream in (sys.stdout, sys.stderr):
         if hasattr(_stream, "reconfigure"):
             try:
@@ -1974,6 +2479,7 @@ def main() -> int:
     ap.add_argument("--base", default=None, help="기준 커밋")
     ap.add_argument("--only", default="")
     ap.add_argument("--feedback", action="store_true", help="판정 전 피드백 모드 (HD-24)")
+    ap.add_argument("--fast-order", action="store_true", help="선택(opt-in, --feedback 필수): 이력 기반 테스트 실행 순서 앞당기기 (정식 판정 게이트는 원래 순서 유지)")
     ap.add_argument("--keep-going", action="store_true")
     ap.add_argument("--slice", default="", help="config/slices.toml 의 슬라이스 ID. 없으면 전체 게이트")
     ap.add_argument("--wo", default="", help="작업 지시서 ID (예: WO-02). KPI 를 지시서별로 묶는다")
@@ -1984,6 +2490,10 @@ def main() -> int:
     ap.add_argument("--admission-base", default="", help="새 테스트 입장 검사의 잠금 전 기준 커밋 명시 (1-A 추가)")
     ap.add_argument("--print-mutation-config", action="store_true", help="슬라이스 변이 설정 블록을 표준 출력으로 인쇄하고 종료 (WO-H208)")
     args = ap.parse_args()
+
+    if args.fast_order and not args.feedback:
+        print("오류: --fast-order 는 --feedback 과 함께만 사용할 수 있습니다 (정식 판정 게이트는 원래 순서를 유지합니다).", file=sys.stderr)
+        return 2
 
     if args.print_mutation_config:
         if not args.slice:
@@ -2108,6 +2618,8 @@ def main() -> int:
             extra_args.extend(["--only", args.only])
         if args.feedback:
             extra_args.append("--feedback")
+        if args.fast_order:
+            extra_args.append("--fast-order")
         if args.keep_going:
             extra_args.append("--keep-going")
         if args.per_test_mutation:
@@ -2309,17 +2821,30 @@ def main() -> int:
         else:
             stale.unlink(missing_ok=True)
     results = []
+    with contextlib.suppress(Exception):
+        live["run"] = live_runs.start_run(
+            ROOT, tool="run_gates", role="gate", wo=args.wo or args.slice or None,
+            task=" · ".join(x for x in ("피드백 검사" if args.feedback else "게이트 판정", args.slice, ",".join(sorted(only))) if x),
+            workdir=ROOT,
+        )
     all_passed = True
     g0_empty: bool | None = None  # WO-H197: G0 가 돌았고 빈 diff 였는지 (안 돌았으면 None)
 
-    global LAST_MUTATION, LAST_PER_TEST, LAST_ADMISSION, LAST_GT_ADMISSION, LAST_G6_ADMISSION, LAST_G6_REUSE, LAST_G6_INCREMENTAL
-    global LAST_G6_SURVIVED_RECORDS, LAST_G6_SURVIVED_SUMMARY, LAST_RUN_ENV_ERROR
+    global LAST_MUTATION, LAST_MUTATION_STAGING, LAST_G6_TIMEOUT_MUTANTS, LAST_G6_TIMEOUT_MUTANTS_TOTAL, LAST_G6_TIMEOUT_RECHECK
+    global LAST_PER_TEST, LAST_ADMISSION, LAST_GT_ADMISSION, LAST_G6_ADMISSION, LAST_G6_REUSE, LAST_G6_INCREMENTAL
+    global LAST_G6_SURVIVED_RECORDS, LAST_G6_SURVIVED_SUMMARY, LAST_G6_COST_DIAGNOSTICS, LAST_RUN_ENV_ERROR
+    LAST_MUTATION = None
+    LAST_MUTATION_STAGING = None
+    LAST_G6_TIMEOUT_MUTANTS = None
+    LAST_G6_TIMEOUT_MUTANTS_TOTAL = None
+    LAST_G6_TIMEOUT_RECHECK = None
     LAST_GT_ADMISSION = None
     LAST_G6_ADMISSION = None
     LAST_G6_REUSE = None
     LAST_G6_INCREMENTAL = None
     LAST_G6_SURVIVED_RECORDS = None
     LAST_G6_SURVIVED_SUMMARY = None
+    LAST_G6_COST_DIAGNOSTICS = None
     LAST_RUN_ENV_ERROR = False
     start_warnings: list[str] = []
     if not args.feedback and args.wo:
@@ -2339,10 +2864,15 @@ def main() -> int:
             continue
         # 변이 게이트가 환경 부족 등으로 mutation_gate 를 거치지 않아도 앞 게이트의 집계가 붙지 않게 (WO-H80 리드 보정)
         LAST_MUTATION = None
+        LAST_MUTATION_STAGING = None
+        LAST_G6_TIMEOUT_MUTANTS = None
+        LAST_G6_TIMEOUT_MUTANTS_TOTAL = None
+        LAST_G6_TIMEOUT_RECHECK = None
         LAST_PER_TEST = None
         LAST_ADMISSION = None
         LAST_G6_SURVIVED_RECORDS = None
         LAST_G6_SURVIVED_SUMMARY = None
+        LAST_G6_COST_DIAGNOSTICS = None
         if gate["id"] == "G0":
             # WO-H197 r1 F04: 피드백 모드도 지난 G0 보고서를 지운다 — 이번 G0 가 쓰지 않았으면 읽을 것이 없어야 한다
             (ROOT / "reports" / "g0_report.json").unlink(missing_ok=True)
@@ -2384,9 +2914,13 @@ def main() -> int:
                 gate["inject_tool_config_source"] = exp_src
                 gate.pop("expected_tool_config", None)
         if gate.get("kind") == "traceability":
+            gate["_gt_role"] = args.role
+            gate["_gt_slice"] = args.slice or ""
+            gate["_gt_wo"] = args.wo or ""
             if args.slice:
                 gate["_admission_test_scope"] = _resolve_slice_test_scope(sl, ADAPTER)
-            if args.admission_base:
+            sl_adm_base = sl.get("admission_base").strip() if isinstance(sl.get("admission_base"), str) else ""
+            if args.admission_base or sl_adm_base:
                 gt_b, gt_s, gt_e = resolve_admission_base(
                     ROOT,
                     explicit_opt=args.admission_base,
@@ -2397,9 +2931,53 @@ def main() -> int:
                     lock_commit=base_sha,
                     test_scope=gate.get("_admission_test_scope"),
                 )
-                gate["_gt_admission_base"] = gt_b or args.admission_base
+                gate["_gt_admission_base"] = gt_b or args.admission_base or sl_adm_base
                 gate["_gt_admission_source"] = gt_s
                 gate["_gt_admission_err"] = gt_e
+                gate["_dep_closed_base_sha"] = _resolve_slice_dep_closed_sha(
+                    args.slice, sl, slices_all, gates_doc, base_sha, gate.get("_admission_test_scope")
+                )
+            elif args.role == "implementer" and bool(args.slice):
+                already_contains, _ = check_admission_base_already_contains_tests(
+                    ROOT, base_sha, test_scope=gate.get("_admission_test_scope")
+                )
+                if already_contains:
+                    gt_b, gt_s, gt_e = resolve_admission_base(
+                        ROOT,
+                        explicit_opt="",
+                        slice_id=args.slice,
+                        sl=sl,
+                        slices_dict=slices_all,
+                        gates_doc=gates_doc,
+                        lock_commit=base_sha,
+                        test_scope=gate.get("_admission_test_scope"),
+                    )
+                    if gt_e is None and gt_b:
+                        gate["_gt_admission_base"] = gt_b
+                        gate["_gt_admission_source"] = gt_s
+                        gate["_gt_admission_err"] = None
+                    elif gt_e is not None:
+                        p_lock = subprocess.run(
+                            ["git", "cat-file", "-e", f"{base_sha}:config/test_lock.json"],
+                            cwd=ROOT,
+                            capture_output=True,
+                        )
+                        if p_lock.returncode == 0:
+                            gate["_gt_admission_base"] = base_sha
+                            gate["_gt_admission_source"] = gt_s
+                            gate["_gt_admission_err"] = gt_e
+                        else:
+                            gate["_gt_admission_base"] = base_sha
+                            gate["_gt_admission_source"] = "args.base"
+                            gate["_gt_admission_err"] = None
+                    else:
+                        gate["_gt_admission_base"] = base_sha
+                        gate["_gt_admission_source"] = "args.base"
+                        gate["_gt_admission_err"] = None
+                else:
+                    gate["_gt_admission_base"] = base_sha
+                    gate["_gt_admission_source"] = "args.base"
+                    gate["_gt_admission_err"] = None
             else:
                 gate["_gt_admission_base"] = base_sha
                 gate["_gt_admission_source"] = "args.base"
@@ -2453,6 +3031,11 @@ def main() -> int:
                     gate["_g6_admission_source"] = g6_s
                     gate["_g6_admission_err"] = g6_e
                     gate["_g6_wo"] = args.wo or ""
+                    sl_adm_base_g6 = sl.get("admission_base").strip() if isinstance(sl.get("admission_base"), str) else ""
+                    if args.admission_base or sl_adm_base_g6:
+                        gate["_dep_closed_base_sha"] = _resolve_slice_dep_closed_sha(
+                            args.slice, sl, slices_all, gates_doc, base_sha, gate.get("_admission_test_scope")
+                        )
         missing = [e for e in gate.get("needs_env", []) if not os.environ.get(e)]
         if missing:
             # 환경이 없으면 '통과'가 아니라 '실패'. 조용한 건너뛰기를 허용하지 않는다
@@ -2467,18 +3050,14 @@ def main() -> int:
         elif gate.get("kind") == "traceability":
             passed, detail = traceability_gate(gate)
         else:
-            cmds = gate.get("cmds") or [gate["cmd"]]
-            passed, details = True, []
-            for cmd in cmds:
-                cmd = [c.format(base=args.base, role=args.role, slice=args.slice or "") for c in cmd]
-                code, out = run(cmd)
-                passed &= code == 0
-                details.append(f"$ {' '.join(cmd)}  → exit {code}\n{out}")
-            if passed and gate.get("test_report"):
-                ok_report, summary = test_report_check(gate)
-                passed &= ok_report
-                details.append(summary)
-            detail = "\n".join(details)
+            passed, detail = _execute_command_gate(
+                gate,
+                base=args.base,
+                role=args.role,
+                slice_id=args.slice or "",
+                commit_sha=target_sha,
+                fast_order=bool(args.fast_order),
+            )
 
         ga_empty_hint = ""
         if gate["id"] == "GA" and not passed and not slices_all and _is_ga_empty_only_failure(detail):
@@ -2500,6 +3079,14 @@ def main() -> int:
                 checked = "잠금만 검사" if g0_data.get("lock_checked", True) else "잠금도 역할 면제 — 검사 없음"
                 note = (f"  (N/A: 빈 diff — 기준 {short}, 파일 0, {checked})" if g0_empty
                         else f"  (기준 {short}, 파일 {g0_data.get('changed_count')})")
+        elif gate.get("kind") == "mutation":
+            g6_staging = (
+                results[-1].get("staging")
+                if isinstance(results[-1].get("staging"), str)
+                else LAST_MUTATION_STAGING
+            )
+            if isinstance(g6_staging, str) and g6_staging.strip():
+                note = f"  (실행={g6_staging.strip()})"
         print(f"{gate['id']} {'PASS' if passed else 'FAIL'}  {gate['name']}{note}")
         if ga_empty_hint:
             print(f"  {ga_empty_hint}")
@@ -2512,9 +3099,23 @@ def main() -> int:
                 if len(warn_lines) > max_show:
                     rep_rel = "reports/feedback_report.json" if args.feedback else "reports/gate_report.json"
                     print(f"  ... 외 {len(warn_lines) - max_show}건 (전체: {rep_rel})")
+        if gate.get("kind") == "mutation" and isinstance(results[-1].get("cost_diagnostics"), dict):
+            cd_line = results[-1]["cost_diagnostics"].get("summary_line")
+            if isinstance(cd_line, str) and cd_line.strip() and not cd_line.strip().startswith("경고:"):
+                print(f"  {cd_line.strip()}")
         all_passed &= passed
         if not passed and not args.keep_going:
             break
+
+    with contextlib.suppress(Exception):
+        reports = {g["id"]: ROOT / g["test_report"] for g in gates if "test_report" in g}
+        live["failed"] = [
+            {"id": r["id"], "name": r["name"], "cases": count_failed_cases(reports[r["id"]]) if r["id"] in reports else None}
+            for r in results
+            if r["passed"] is False
+        ]
+        if LAST_RUN_ENV_ERROR and len(live["failed"]) == 1:
+            live["failed"][0]["env"] = True  # 코드가 아니라 실행 환경 문제였다
 
     if args.feedback:
         for g in gates:
@@ -2528,6 +3129,7 @@ def main() -> int:
         fb_report = {
             "wo": args.wo,
             "passed": all_passed,
+            "fast_order": bool(args.fast_order),
             "gates": [
                 {
                     "id": r["id"],
@@ -2549,6 +3151,7 @@ def main() -> int:
             gates={r["id"]: r["passed"] for r in results},
         )
         verdict = "FEEDBACK PASS" if all_passed else "FEEDBACK FAIL"
+        live["note"] = verdict
         print(f"\n피드백 보고서: {fb_path.relative_to(ROOT)}  →  {verdict}")
         return 0 if all_passed else 1
 
@@ -2601,7 +3204,26 @@ def main() -> int:
             "exception_admitted_tests": list(LAST_G6_ADMISSION["exception_admitted"]),
             "instruction": (
                 "신규 변이 0개 상태에서 문서 실재 인용 예외 사유(repro·boundary·independent)로 통과한 테스트 목록입니다. "
-                "S9 독립 품질 검토자는 각 테스트의 검증 내용이 인용 항목과 실질적으로 관련되는지 판단하세요."
+                "S9 독립 품질 검토자는 각 테스트의 검증 내용이 인용 항목과 실질적으로 관련되는지 판단하세요. "
+                "표에 실린 테스트 중 하나라도 근거를 확인하지 못했거나 인용이 무관하면 `확인 필요` 또는 `수정` 으로 지적하고 "
+                "`판정: PASS` 를 내지 마세요(`판정: REVISE`)."
+            ),
+        }
+    elif (
+        args.role == "implementer"
+        and LAST_G6_ADMISSION is None
+        and isinstance(LAST_GT_ADMISSION, dict)
+        and LAST_GT_ADMISSION.get("new_tests")
+    ):
+        report_obj["s9_review_input"] = {
+            "mode": "pre_g6",
+            "admission_base": LAST_GT_ADMISSION.get("base_sha"),
+            "new_tests": list(LAST_GT_ADMISSION["new_tests"]),
+            "instruction": (
+                "G6 변이 검사 전 앞당긴 S9 구현 검토 입력입니다. 잠금 전 기준 대비 새 테스트 전부와 각 테스트가 인용한 근거입니다. "
+                "S9 독립 품질 검토자는 각 테스트의 검증 내용과 인용 근거의 실질적 관련성을 확인하고, "
+                "표에 실린 테스트 중 하나라도 근거를 확인하지 못했거나 인용이 무관하면 `확인 필요` 또는 `수정` 으로 지적하고 "
+                "`판정: PASS` 를 내지 마세요(`판정: REVISE`)."
             ),
         }
     stale_warnings = _collect_stale_warnings(args.wo, args.role, base_sha)
@@ -2680,6 +3302,7 @@ def main() -> int:
         extra_ev["g6_reuse"] = LAST_G6_REUSE
 
     purpose, is_spec = _determine_implementer_purpose(args.wo, only, args.role, args.slice)
+    live["prelim"] = bool(is_spec)
     if is_spec:
         print("예비 판정: 결함 0 테스트 검토 뒤 테스트 잠금 전 실행 — 판정으로 인정되지 않는다")
 
@@ -2707,12 +3330,30 @@ def main() -> int:
     )
     skipped = [r["id"] for r in results if r["passed"] is None]
     verdict = base_verdict
+    live["note"] = verdict
     if skipped:
         verdict += f"  (SKIP: {', '.join(skipped)})"
     if g0_empty:
         verdict += "  (G0 권한 · 우회 검사 N/A: 빈 diff)"
     print(f"\n보고서: {REPORT.relative_to(ROOT)}  →  {verdict}")
     return 0 if all_passed else 1
+
+
+def main() -> int:
+    """판정을 돌리고, 현황판용 시작 · 끝 기록을 남긴다 (WO-H251). 기록은 판정에 쓰이지 않는다."""
+    live: dict = {"run": "", "note": None, "prelim": False, "failed": []}
+    status = "fail"
+    try:
+        code = _main(live)
+        status = "ok" if code == 0 else "fail"
+        return code
+    except subprocess.TimeoutExpired:
+        status = "timeout"
+        raise
+    finally:
+        with contextlib.suppress(Exception):
+            note = live["note"] or (None if status == "ok" else "검사를 끝내지 못함")
+            live_runs.end_run(live["run"], status=status, note=note, prelim=live["prelim"], failed=live["failed"])
 
 
 if __name__ == "__main__":

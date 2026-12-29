@@ -12,7 +12,7 @@ AGY 인쇄 모드는 이 PC 에서 명령을 실행할 수 없고 .git 을 읽�
 공통 검토 지시(`templates/quality-review.md` 표식 사이 블록)를 리드 지시 앞에 자동으로 붙이고, 실제로 보낸 전문을 `<결과>.prompt.md` 로 남긴다(WO-H204).
 
 사용:
-  python adapters/tools/review_run.py --agent codex|claude|agy --prompt-file <지시> --out <결과.md> --cwd <근거 묶음 폴더>
+  python adapters/tools/review_run.py --agent codex|claude|agy --prompt-file <지시> --out <결과.md> --cwd <대상 Git 저장소 또는 근거 묶음 폴더>
       [--model <모델>] [--effort medium] [--cap-seconds 1500] [--bin <실행 파일>] [--prev-status <직전.status.json>] [--print-plan]
       [--agents-config <agents.toml>] [--fallback-ok]
 문서 감사(WO-H247): --doc-audit <문서> 를 주면(반복 가능) templates/doc-audit.md 로 그 문서를 감사한다. --prompt-file 은 생략할 수 있다.
@@ -35,6 +35,7 @@ AGY 인쇄 모드는 이 PC 에서 명령을 실행할 수 없고 .git 을 읽�
 
 from __future__ import annotations
 
+import contextlib
 import argparse
 import ast
 import glob
@@ -42,6 +43,7 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import re
 import shutil
 import signal
@@ -50,6 +52,7 @@ import subprocess
 import sys
 import time
 import tokenize
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -60,9 +63,19 @@ class WorkspaceReadError(Exception):
         self.path = path
 
 
+_WSL_REPARSE_TAGS = frozenset({
+    0xA000001D,  # IO_REPARSE_TAG_LX_SYMLINK
+    0x80000023,  # IO_REPARSE_TAG_AF_UNIX
+    0x80000024,  # IO_REPARSE_TAG_LX_FIFO
+    0x80000025,  # IO_REPARSE_TAG_LX_CHR
+    0x80000026,  # IO_REPARSE_TAG_LX_BLK
+})
+
+
 def snapshot(root: Path) -> dict[str, str]:
     """작업 폴더의 모든 항목(.git 안 · 빈 폴더 · 링크 포함, r1 F09) → 종류와 내용 지문.
-    일반 파일은 내용 해시, 폴더는 'dir', 링크는 대상 문자열. .git 안 파일은 크기 · 수정 시각만(빠르게)."""
+    일반 파일은 내용 해시, 폴더는 'dir', 링크는 대상 문자열, WSL/특수 리파스 포인트(H-01)는 메타 지문.
+    .git 안 파일은 크기 · 수정 시각만(빠르게)."""
     table: dict[str, str] = {}
 
     def onerror(err: OSError) -> None:
@@ -76,7 +89,13 @@ def snapshot(root: Path) -> dict[str, str]:
             rel = p.relative_to(root).as_posix()
             try:
                 st = os.lstat(p)
-                if stat.S_ISLNK(st.st_mode):
+                reparse_tag = getattr(st, "st_reparse_tag", 0) or 0
+                if reparse_tag in _WSL_REPARSE_TAGS:
+                    table[rel] = (
+                        f"reparse:{reparse_tag:x}:{st.st_size}:"
+                        f"{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_ino}"
+                    )
+                elif stat.S_ISLNK(st.st_mode):
                     table[rel] = "link:" + os.readlink(p)
                 elif stat.S_ISDIR(st.st_mode):
                     table[rel] = "dir"
@@ -141,6 +160,86 @@ def _load_find_cli():
     import find_cli  # type: ignore
 
     return find_cli
+
+
+def _load_live_runs():
+    """작업 현황판 실행 기록 모듈 (WO-H251, harness/live_runs.py). 없으면 None."""
+    harness_dir = str(Path(__file__).resolve().parents[2] / "harness")
+    if harness_dir not in sys.path:
+        sys.path.insert(0, harness_dir)
+    try:
+        import live_runs  # type: ignore
+    except Exception:
+        return None
+    return live_runs
+
+
+def _load_run_tokens():
+    """실행이 쓴 토큰을 읽는 모듈 (WO-H252, 이 폴더의 run_tokens.py). 없으면 None."""
+    try:
+        import run_tokens  # type: ignore
+    except Exception:
+        return None
+    return run_tokens
+
+
+def _infer_wo(out: Path) -> str | None:
+    """결과 파일 이름에서 작업 ID 만 뽑는다. `REVIEW-WO-H185-impl-r1.md` → `WO-H185`. 대소문자는 그대로 둔다."""
+    m = re.search(r"(?<![A-Za-z0-9])WO-[A-Za-z]*\d+[A-Za-z]?(?![A-Za-z0-9])", out.name)
+    return m.group(0) if m else None
+
+
+def _review_scope(given: str, out: Path) -> str | None:
+    """검토 대상: 적어 준 값, 없으면 결과 파일 이름의 `-tests-` · `-impl-` 또는 `-tests.` · `-impl.`. 둘 다 아니면 모름."""
+    if given:
+        return given
+    m = re.search(r"-(tests|impl)(?:-|\.)", out.name, re.IGNORECASE)
+    return m.group(1).lower() if m else None
+
+
+_NOT_PROSE = re.compile(r"[#>|]|[-*_=]{3,}$")
+_REASON_LINE = re.compile(r"이유\s*[:：]\s*(.*)")
+_LABEL_LINE = re.compile(r"(?:판정|VERDICT|알려진 한계)\s*[:：]", re.IGNORECASE)
+_MIN_REASON = 12
+_MAX_REASON = 160
+
+
+def _plain(line: str) -> str:
+    """마크다운 꾸밈을 뺀 한 줄: 목록 표시, 링크와 그림 주소, 강조와 코드 표시."""
+    line = re.sub(r"^(?:[-*+]|\d{1,3}[.)])\s+", "", line)
+    line = re.sub(r"!?\[([^\[\]]{0,300})\]\([^()\s]{0,500}\)", r"\1", line)
+    return re.sub(r"[`*]|(?<!\w)_+|_+(?!\w)", "", line).strip()
+
+
+def revise_reason(text: str) -> str | None:
+    """되돌려 보낸 까닭 한 줄: `이유:` 줄, 없으면 첫 본문 문장. 찾지 못하면 None (짐작하지 않는다).
+
+    제목 · 인용 · 표 · 코드 울타리는 먼저 거르고, 꾸밈을 지운 뒤에 찾는다.
+    """
+    prose: list[str] = []
+    fenced = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith(("```", "~~~")):
+            fenced = not fenced
+        elif line and not fenced and not _NOT_PROSE.match(line):
+            line = _plain(line)
+            m = _REASON_LINE.match(line)
+            if m:
+                return _cut(m.group(1)) or None
+            if not _LABEL_LINE.match(line):
+                prose.append(line)
+    for line in prose:
+        for sentence in re.split(r"(?<=[.!?。])\s+", line):
+            if len(sentence) >= _MIN_REASON:
+                return _cut(sentence)
+    return None
+
+
+def _cut(text: str) -> str:
+    return text if len(text) <= _MAX_REASON else text[: _MAX_REASON - 1] + "…"
+
+
 COMMON_START = "<!-- quality-review:common:start -->"
 COMMON_END = "<!-- quality-review:common:end -->"
 
@@ -348,6 +447,101 @@ def print_timeout(cap: int) -> str:
     return f"{max(1, cap - 30 if cap > 60 else cap - 1)}s"
 
 
+_HEX40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_IGNORED_OWNED_DIRS = frozenset({"harness", "adapters", "templates"})
+
+
+def _norm_hex40(val: object) -> str | None:
+    if not isinstance(val, str):
+        return None
+    s = val.strip().lower()
+    return s if _HEX40_RE.fullmatch(s) else None
+
+
+def _norm_nodeid_base_simple(nid: str) -> str:
+    """매개변수화 접미사([...])와 경로 구분자를 정규화한 기준 테스트 nodeid 를 돌려준다."""
+    s = nid.strip().replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    if not s:
+        return ""
+    file_part, sep, rest = s.partition("::")
+    if sep:
+        norm_file = posixpath.normpath(file_part)
+        return f"{norm_file}::{rest.split('[', 1)[0]}"
+    return posixpath.normpath(file_part.split("[", 1)[0])
+
+
+def _is_ignored_dirty_path(path_str: str) -> bool:
+    """harness/evidence.py:_is_ignored 와 동일한 규칙으로 reports/ 및 소유 경로 __pycache__ 를 무시한다."""
+    norm = path_str.strip().strip('"').replace("\\", "/")
+    if norm == "reports" or norm.startswith("reports/"):
+        return True
+    parts = [seg for seg in norm.split("/") if seg]
+    while parts and parts[0] == ".":
+        parts.pop(0)
+    if parts and parts[0] == "reports":
+        return True
+    if parts and parts[0] in _IGNORED_OWNED_DIRS and "__pycache__" in parts:
+        return True
+    return False
+
+
+def _git_head_status(cwd: Path) -> tuple[str | None, bool | None]:
+    """cwd 가 git 저장소일 때 (HEAD 40자 소문자 SHA | None, dirty 여부 | None) 을 돌려준다."""
+    if not _has_git_marker(cwd):
+        return None, None
+    head_sha: str | None = None
+    try:
+        r_head = subprocess.run(
+            ["git", "--no-optional-locks", "rev-parse", "--verify", "HEAD^{commit}"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if r_head.returncode == 0:
+            head_sha = _norm_hex40(r_head.stdout)
+    except (OSError, subprocess.SubprocessError):
+        head_sha = None
+    try:
+        r_st = subprocess.run(
+            [
+                "git",
+                "-c",
+                "core.quotepath=false",
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--ignore-submodules=none",
+            ],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except (OSError, subprocess.SubprocessError):
+        return head_sha, True
+    if r_st.returncode != 0:
+        return head_sha, True
+    for raw_line in r_st.stdout.splitlines():
+        if not raw_line.strip() or len(raw_line) < 4:
+            continue
+        path_part = raw_line[3:].strip()
+        if " -> " in path_part:
+            p1, p2 = path_part.split(" -> ", 1)
+            if _is_ignored_dirty_path(p1) and _is_ignored_dirty_path(p2):
+                continue
+            return head_sha, True
+        if _is_ignored_dirty_path(path_part):
+            continue
+        return head_sha, True
+    return head_sha, False
+
+
 def _has_git_marker(cwd: Path) -> bool:
     """cwd 또는 상위 폴더에 .git(디렉터리·파일·링크)이 있는지 확인한다 (HW-50)."""
     cur = cwd.resolve()
@@ -444,6 +638,23 @@ def _extract_prev_streak(doc: dict) -> int | None:
     return None
 
 
+def _warn_on_top(out: Path, streak: int | None, advice: str) -> None:
+    """연속 되돌림 경고를 결과 맨 위에도 적는다. 출력을 파일로 돌려도 놓치지 않게 (WO-H253).
+
+    새 파일을 다 쓴 뒤 바꿔 끼운다. 중간에 실패하면 검토 결과는 원래대로 남는다.
+    """
+    tell = "더 진행하기 전에 사용자 확인을 받으라" if advice == "ask_user" else "그 자리만 고치지 말고 공통 원인부터 정리하라"
+    tmp = out.with_name(f"{out.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        head = f"> [하네스 경고] {streak}회 연속 REVISE. {tell} (검토자의 말이 아니다)\n\n"
+        with tmp.open("xb") as fh:  # 이미 있는 파일이나 링크에는 쓰지 않는다
+            fh.write(head.encode("utf-8") + out.read_bytes())
+        os.replace(tmp, out)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+
+
 def _streak_advice(streak: int | None) -> str | None:
     if streak is None or streak < 2:
         return None
@@ -525,13 +736,40 @@ _NON_S9_HEADING_RE = re.compile(
 )
 
 
+_S9_NO_PASS_RULE = (
+    "표에 실린 테스트 중 하나라도 근거를 확인하지 못했거나 인용이 무관하면 "
+    "`확인 필요` 또는 `수정` 으로 지적하고 `판정: PASS` 를 내지 마세요(`판정: REVISE`)."
+)
+
+
 def load_s9_exception_section(
     cwd: Path,
     explicit_report: str = "",
     prompt_text: str = "",
     deny_read: list[str] | None = None,
+    *,
+    scope: str | None = None,
+    collect_meta: dict | None = None,
+    only_tests: list[str] | None = None,
 ) -> tuple[str, str | None]:
     """게이트 보고서에 예외 사유(비변이 근거) 입장 테스트가 있으면 S9 검토 입력 절을 생성한다 (WO-H206 2-A 추가 2 · 맹검 r2 R2-03 · WO-H210 r2 R2-F02)."""
+    only_keys: list[tuple[str, str]] = []
+    if only_tests:
+        for raw in only_tests:
+            orig = str(raw).strip()
+            if not orig:
+                return "", f"사전 검사 실패: --s9-only-test 값이 비어 있다: {raw!r}"
+            only_keys.append((orig, _norm_nodeid_base_simple(orig)))
+    only_norm_set = {k for _, k in only_keys}
+    only_missing_prefix = "사전 검사 실패: --s9-only-test 로 지정한 테스트를 게이트 보고서 S9 목록에서 찾을 수 없다: "
+    if scope == "tests" or (
+        prompt_text
+        and not _S9_HEADING_RE.search(prompt_text)
+        and _NON_S9_HEADING_RE.search(prompt_text)
+    ):
+        if only_keys:
+            return "", only_missing_prefix + ", ".join(orig for orig, _ in only_keys)
+        return "", None
     deny_list = list(deny_read or [])
     candidates: list[Path] = []
     if explicit_report:
@@ -542,12 +780,6 @@ def load_s9_exception_section(
             return "", f"사전 검사 실패: --gate-report 파일이 --deny-read 제외 패턴과 충돌한다: {rp}"
         candidates.append(rp)
     else:
-        if (
-            prompt_text
-            and not _S9_HEADING_RE.search(prompt_text)
-            and _NON_S9_HEADING_RE.search(prompt_text)
-        ):
-            return "", None
         for rel in ("reports/gate_report.json", "gate_report.json"):
             if _matches_deny_read(rel, deny_list, cwd=cwd):
                 continue
@@ -556,6 +788,8 @@ def load_s9_exception_section(
                 candidates.append(cand)
                 break
     if not candidates:
+        if only_keys:
+            return "", only_missing_prefix + ", ".join(orig for orig, _ in only_keys)
         return "", None
     target = candidates[0]
     try:
@@ -563,11 +797,21 @@ def load_s9_exception_section(
     except Exception as exc:
         if explicit_report:
             return "", f"사전 검사 실패: --gate-report JSON 파싱 실패 ({target}): {exc}"
+        if only_keys:
+            return "", only_missing_prefix + ", ".join(orig for orig, _ in only_keys)
         return "", None
     if not isinstance(doc, dict):
+        if only_keys:
+            return "", only_missing_prefix + ", ".join(orig for orig, _ in only_keys)
         return "", None
     if not explicit_report and doc.get("role") not in (None, "", "implementer"):
+        if only_keys:
+            return "", only_missing_prefix + ", ".join(orig for orig, _ in only_keys)
         return "", None
+    ev = doc.get("evidence") if isinstance(doc.get("evidence"), dict) else None
+    gate_target_sha = _norm_hex40(ev.get("target_sha")) if ev is not None else None
+    raw_dirty = ev.get("dirty") if ev is not None else None
+    gate_dirty = raw_dirty if isinstance(raw_dirty, bool) else None
     items: list[dict] = []
     s9_top = doc.get("s9_review_input")
     if isinstance(s9_top, dict) and isinstance(s9_top.get("exception_admitted_tests"), list):
@@ -580,12 +824,93 @@ def load_s9_exception_section(
                     items = [x for x in exc if isinstance(x, dict)]
                     break
     if not items:
+        pre_items: list[dict] = []
+        adm_base = ""
+        if isinstance(s9_top, dict) and isinstance(s9_top.get("new_tests"), list) and s9_top["new_tests"]:
+            pre_items = [x for x in s9_top["new_tests"] if isinstance(x, dict)]
+            adm_base = str(s9_top.get("admission_base") or "")
+        if not pre_items:
+            gates = doc.get("gates")
+            if isinstance(gates, list) and not any(
+                isinstance(g, dict) and (g.get("id") == "G6" or isinstance(g.get("mutation"), dict))
+                for g in gates
+            ):
+                for g in gates:
+                    if not isinstance(g, dict):
+                        continue
+                    adm = g.get("admission")
+                    if not isinstance(adm, dict):
+                        continue
+                    if adm.get("stage") == "GT" or g.get("id") == "GT":
+                        raw_new = adm.get("new_tests")
+                        if isinstance(raw_new, list) and raw_new:
+                            pre_items = [x for x in raw_new if isinstance(x, dict)]
+                            adm_base = str(adm.get("base_sha") or "")
+                            break
+        if pre_items:
+            if only_keys:
+                pre_items = [
+                    it for it in pre_items
+                    if _norm_nodeid_base_simple(str(it.get("test") or "")) in only_norm_set
+                ]
+                matched_norms = {_norm_nodeid_base_simple(str(it.get("test") or "")) for it in pre_items}
+                missing_only = [orig for orig, norm_k in only_keys if norm_k not in matched_norms]
+                if missing_only:
+                    return "", f"사전 검사 실패: --s9-only-test 항목을 게이트 보고서 S9 목록에서 찾을 수 없다: {', '.join(missing_only)}"
+            if collect_meta is not None:
+                collect_meta.update({
+                    "mode": "pre_g6",
+                    "tests": [str(it.get("test") or "").strip() for it in pre_items if str(it.get("test") or "").strip()],
+                    "gate_target_sha": gate_target_sha,
+                    "gate_dirty": gate_dirty,
+                })
+            short_base = adm_base.strip()[:10] if adm_base.strip() else ""
+            base_note = f" (기준 커밋 `{short_base}`)" if short_base else ""
+            lines = [
+                "## S9 검토 필수 확인 — 앞당긴 검토 신규 테스트 · 인용 근거 (G6 전)",
+                "",
+                f"G6 변이 검사 전 앞당긴 구현 검토 입력입니다. 잠금 전 기준{base_note} 대비 새 테스트 전부와 각 테스트가 인용한 근거입니다.",
+                "S9 독립 품질 검토자는 각 테스트의 검증 내용과 인용 근거(`FR-` · `INV-` · `INC-#` · `D-##` · `DEF-##` · `spec.md` 경계 표)의 실질적 관련성을 확인하고, 무관한 ID 차용 우회이면 `수정` 이상으로 지적하세요.",
+                _S9_NO_PASS_RULE,
+                "",
+                "| 테스트 | 추적 ID | 선언 근거 | 실재 확인된 문서 근거 | 작성자 설명 |",
+                "|:---|:---|:---|:---|:---|",
+            ]
+            for it in pre_items:
+                tname = str(it.get("test") or "").replace("|", "\\|").replace("\n", " ")
+                ids_s = ", ".join(str(x) for x in (it.get("ids") or [])) or "-"
+                raw_basis = it.get("basis")
+                basis_s = str(raw_basis).strip().replace("|", "\\|").replace("\n", " ") if raw_basis is not None and str(raw_basis).strip() else "-"
+                anchors_s = ", ".join(str(x) for x in (it.get("anchors") or [])) or "-"
+                anchors_s = anchors_s.replace("|", "\\|").replace("\n", " ")
+                detail_s = str(it.get("basis_detail") or "").replace("|", "\\|").replace("\n", " ")
+                lines.append(f"| `{tname}` | `{ids_s}` | `{basis_s}` | `{anchors_s}` | {detail_s} |")
+            return "\n".join(lines) + "\n", None
+        if only_keys:
+            return "", only_missing_prefix + ", ".join(orig for orig, _ in only_keys)
         return "", None
+    if only_keys:
+        items = [
+            it for it in items
+            if _norm_nodeid_base_simple(str(it.get("test") or "")) in only_norm_set
+        ]
+        matched_norms = {_norm_nodeid_base_simple(str(it.get("test") or "")) for it in items}
+        missing_only = [orig for orig, norm_k in only_keys if norm_k not in matched_norms]
+        if missing_only:
+            return "", f"사전 검사 실패: --s9-only-test 항목을 게이트 보고서 S9 목록에서 찾을 수 없다: {', '.join(missing_only)}"
+    if collect_meta is not None:
+        collect_meta.update({
+            "mode": "post_g6",
+            "tests": [str(it.get("test") or "").strip() for it in items if str(it.get("test") or "").strip()],
+            "gate_target_sha": gate_target_sha,
+            "gate_dirty": gate_dirty,
+        })
     lines = [
         "## S9 검토 필수 확인 — 예외 사유(비변이 근거) 입장 테스트",
         "",
         "아래 신규 테스트는 신규 검출 변이 0개 상태에서 문서 인용 예외 사유(`repro` · `boundary` · `independent`)로 게이트 입장을 통과했습니다.",
         "게이트는 인용된 문서 항목(`INC-#` · `D-##` · `DEF-##` · `spec.md` 경계 표)의 실제 존재 여부만 확인했으므로, S9 독립 품질 검토자는 각 테스트의 검증 내용과 인용 항목의 실질적 관련성(무관한 ID 차용 우회가 아닌지)을 판단하고 무관한 차용이면 `수정` 이상으로 지적하세요.",
+        _S9_NO_PASS_RULE,
         "",
         "| 테스트 | 추적 ID | 예외 사유 | 실재 확인된 문서 근거 | 작성자 설명 |",
         "|:---|:---|:---|:---|:---|",
@@ -1208,6 +1533,47 @@ def _fallback_out(out: Path, step: int) -> Path:
     return out.with_name(f"{stem}.fallback{step}{out.suffix}")
 
 
+def _write_status_json_atomic(status_path: Path, doc: dict) -> None:
+    """상태 JSON 파일을 임시 파일에 쓴 뒤 원자적으로 교체한다 (HW-54)."""
+    tmp = status_path.with_name(f"{status_path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        payload = json.dumps(doc, ensure_ascii=False, indent=2).encode("utf-8")
+        with tmp.open("xb") as fh:
+            fh.write(payload)
+        os.replace(tmp, status_path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def _is_consent_pending_leftovers(
+    out: Path,
+    status_path: Path,
+    leftovers: list[Path],
+    all_paths: tuple[Path, ...],
+) -> bool:
+    """직전 실행이 고위험 --fallback-ok 동의 대기로 정지한 0바이트 잔여 파일 묶음인지 확인한다 (HW-54)."""
+    if not leftovers:
+        return False
+    if any(p.is_symlink() for p in all_paths):
+        return False
+    if not status_path.is_file():
+        return False
+    if any(not p.is_file() for p in leftovers):
+        return False
+    if out.exists():
+        try:
+            if not out.is_file() or out.stat().st_size != 0:
+                return False
+        except OSError:
+            return False
+    doc, err = _read_status_json(status_path)
+    if err is not None or not isinstance(doc, dict):
+        return False
+    return doc.get("fallback_consent_pending") is True and doc.get("valid") is False
+
+
 def _quota_fallback(ctx: dict, code: int) -> int:
     """한도 초과 뒤 설정 fallback 순서대로 한 번 더 실행한다 (WO-H242). 빈 fallback 은 멈춘다 — 자동으로 낮추지 않는다."""
     hm, args, cfg = ctx["hm"], ctx["args"], ctx["cfg"]
@@ -1239,18 +1605,31 @@ def _quota_fallback(ctx: dict, code: int) -> int:
     triggers = list(ctx.get("matrix_triggers") or [])
     if ctx.get("declared_high_risk"):
         triggers.append("지시의 위험도 높음")
+    status_path = Path(str(Path(args.out).resolve()) + ".status.json")
     if triggers and not args.fallback_ok:
+        st_obj = ctx.get("status")
+        if isinstance(st_obj, dict):
+            st_obj["fallback_consent_pending"] = True
+        try:
+            doc, err = _read_status_json(status_path)
+            if err is None and isinstance(doc, dict):
+                doc["fallback_consent_pending"] = True
+                _write_status_json_atomic(status_path, doc)
+            elif isinstance(st_obj, dict):
+                _write_status_json_atomic(status_path, st_obj)
+        except OSError:
+            pass
         print(f"한도 초과 · 고위험 변경({', '.join(triggers)}): 대체 {fa}:{fm} 로 자동 전환하지 않는다 — "
               "사용자에게 묻고, 동의하면 같은 명령에 --fallback-ok 를 붙여 다시 실행한다", file=sys.stderr)
         return code
     new_out = _fallback_out(Path(args.out), idx + 1)
     print(hm.quota_notice(args.agent, args.model, (fa, fm, feff), idx + 1, total), file=sys.stderr)
-    status_path = Path(str(Path(args.out).resolve()) + ".status.json")
     try:
-        doc = json.loads(status_path.read_text(encoding="utf-8"))
-        doc["fallback_next"] = {"agent": fa, "model": fm, "out": str(new_out.resolve())}
-        status_path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
-    except (OSError, ValueError):
+        doc, err = _read_status_json(status_path)
+        if err is None and isinstance(doc, dict):
+            doc["fallback_next"] = {"agent": fa, "model": fm, "out": str(new_out.resolve())}
+            _write_status_json_atomic(status_path, doc)
+    except OSError:
         pass
     child = [sys.executable, str(Path(__file__).resolve()), "--agent", fa, "--out", str(new_out), "--cwd", str(args.cwd), "--model", fm, "--cap-seconds", str(args.cap_seconds),
              "--config-agent", ctx["config_agent"], "--fallback-depth", str(idx + 1),
@@ -1263,9 +1642,13 @@ def _quota_fallback(ctx: dict, code: int) -> int:
         child += ["--doc-audit", doc]
     for flag, val in (("--prompt-file", args.prompt_file), ("--gate-report", args.gate_report), ("--diff-base", args.diff_base),
                       ("--archive-prompt", args.archive_prompt), ("--prev-status", args.prev_status),
-                      ("--agents-config", args.agents_config)):
+                      ("--agents-config", args.agents_config),
+                      ("--scope", ctx.get("review_scope") or _review_scope(args.scope, Path(args.out)))):
         if val:
             child += [flag, val]
+    for only_t in getattr(args, "s9_only_test", ()):
+        if only_t:
+            child += ["--s9-only-test", only_t]
     for pat in args.deny_read:
         child += ["--deny-read", pat]
     if args.fallback_ok:
@@ -1286,12 +1669,21 @@ def _main(ctx: dict) -> int:
     ap.add_argument("--doc-audit", action="append", default=[], metavar="문서",
                     help="문서 감사: 감사할 문서(작업 폴더 기준 경로, 반복 가능). 지시는 templates/doc-audit.md (WO-H247)")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--scope", default="", choices=["", "tests", "impl"],
+                    help="검토 대상 (현황판 기록용). 생략하면 결과 파일 이름의 -tests- · -impl- 에서 읽는다")
     ap.add_argument("--cwd", required=True, help="작업 폴더 (agy 는 정적 근거 묶음 폴더)")
     ap.add_argument("--model", default=None, help="모델 (생략 시 config/agents.toml 의 [agents.<agent>].model, 비면 도구 기본 · claude 는 지금 세션 모델)")
     ap.add_argument("--effort", default=None, help="추론 노력 수준 (생략 시 agents.toml effort, 그마저 없으면 codex 는 medium)")
     ap.add_argument("--cap-seconds", type=int, default=1500)
     ap.add_argument("--bin", default="")
     ap.add_argument("--gate-report", default="", help="S9 검토 시 예외 사유 입장 테스트를 읽어 첨부할 gate_report.json 경로")
+    ap.add_argument(
+        "--s9-only-test",
+        action="append",
+        default=[],
+        metavar="NODEID",
+        help="S9 표에 특정 테스트만 추려 첨부(반복 가능; 누락 시험 보충 검토용)",
+    )
     ap.add_argument("--diff-base", default="", help="변경 파일·호출부 요약과 diff 를 사전 첨부할 기준 커밋 (WO-H210)")
     ap.add_argument("--deny-read", action="append", default=[], help="claude 전용 추가 읽기 차단 glob 패턴")
     ap.add_argument("--archive-prompt", default="", help="보낸 지시 전문을 보관할 폴더 경로 (선택, WO-H212)")
@@ -1421,14 +1813,61 @@ def _main(ctx: dict) -> int:
         return 2
     if diff_sec and not HAS_DIFF_SEC_RE.search(prompt):
         composed_prompt = f"{composed_prompt.rstrip()}\n\n{diff_sec}"
+    if args.doc_audit and args.s9_only_test:
+        print("인자 오류: --s9-only-test 는 --doc-audit 와 함께 쓸 수 없다", file=sys.stderr)
+        return 2
     # 문서 감사에는 코드 검토용 자동 절(S9 예외 · 전수 표)을 붙이지 않는다
+    review_scope = _review_scope(args.scope, out)
+    is_s5_prompt = bool(
+        not args.doc_audit
+        and prompt
+        and not _S9_HEADING_RE.search(prompt)
+        and _NON_S9_HEADING_RE.search(prompt)
+    )
+    if review_scope == "impl" and is_s5_prompt:
+        print(
+            "사전 검사 실패: 구현 검토 범위(--scope impl 또는 -impl 파일명)에 S5/테스트 검토 지시 파일이 지정되었다 "
+            "— 올바른 S9 지시 파일을 쓰거나 --scope tests 와 -tests 파일명을 사용하세요",
+            file=sys.stderr,
+        )
+        return 2
+    if review_scope is None and is_s5_prompt:
+        review_scope = "tests"
+    ctx["review_scope"] = review_scope
+    if not args.doc_audit and (review_scope == "impl" or bool(args.s9_only_test)) and not _has_git_marker(cwd):
+        print(
+            "사전 검사 실패: 정식 S9 구현 검토(--scope impl / -impl 파일명 / --s9-only-test)는 "
+            "head_sha · head_dirty 검증을 위해 Git 저장소(또는 별도 워크트리)를 --cwd 로 지정해야 합니다 "
+            "(비Git 정적 근거 묶음 폴더는 S5 · 일반 검토 전용)",
+            file=sys.stderr,
+        )
+        return 2
+    s9_meta: dict = {}
     s9_sec, s9_err = (None, None) if args.doc_audit else load_s9_exception_section(
-        cwd, args.gate_report, prompt_text=prompt, deny_read=args.deny_read)
+        cwd,
+        args.gate_report,
+        prompt_text=prompt,
+        deny_read=args.deny_read,
+        scope=review_scope,
+        collect_meta=s9_meta,
+        only_tests=args.s9_only_test or None,
+    )
     if s9_err is not None:
         print(s9_err, file=sys.stderr)
         return 2
-    if s9_sec and not HAS_S9_SEC_RE.search(prompt):
+    if args.s9_only_test and HAS_S9_SEC_RE.search(prompt):
+        print(
+            "사전 검사 실패: --s9-only-test 를 사용할 때는 프롬프트에 '## S9 검토 필수 확인' 제목을 직접 적지 마세요",
+            file=sys.stderr,
+        )
+        return 2
+    s9_attached = bool(s9_sec and not HAS_S9_SEC_RE.search(prompt))
+    if s9_attached:
         composed_prompt = f"{composed_prompt.rstrip()}\n\n{s9_sec}"
+    s9_delivered_mode = s9_meta.get("mode") if s9_attached else None
+    s9_delivered_tests = list(s9_meta.get("tests") or []) if s9_attached else []
+    s9_gate_target_sha = s9_meta.get("gate_target_sha") if s9_attached else None
+    s9_gate_dirty = s9_meta.get("gate_dirty") if s9_attached else None
     if args.doc_audit:
         patch_changed_text = ""
     elif args.diff_base.strip():
@@ -1449,12 +1888,32 @@ def _main(ctx: dict) -> int:
     stderr_path = Path(str(out) + ".stderr.txt")
     status_path = Path(str(out) + ".status.json")
     sent_prompt_path = Path(str(out) + ".prompt.md")
+    artifact_paths = (out, log, stderr_path, status_path, sent_prompt_path)
     # 결과와 부속 파일은 실행마다 새 이름: 지난 실행의 로그 · stderr · 보낸 지시가 섞이거나 실패 증거가 덮이지 않게 (r1 F03, WO-H204)
-    leftovers = [p for p in (out, log, stderr_path, status_path, sent_prompt_path) if p.exists()]
+    leftovers = [p for p in artifact_paths if p.exists()]
     if leftovers:
-        print("사전 검사 실패: 이전 실행의 파일이 있다(덮어쓰지 않는다) — 다른 --out 을 쓴다: "
-              + ", ".join(p.name for p in leftovers), file=sys.stderr)
-        return 2
+        if args.fallback_ok and _is_consent_pending_leftovers(out, status_path, leftovers, artifact_paths):
+            if not args.print_plan:
+                cleaned_names: list[str] = []
+                for lp in leftovers:
+                    try:
+                        lp.unlink()
+                        cleaned_names.append(lp.name)
+                    except OSError as e:
+                        print(
+                            f"사전 검사 실패: 이전 동의 대기 잔여 파일을 정리할 수 없다: {lp.name} ({e.__class__.__name__}: {e})",
+                            file=sys.stderr,
+                        )
+                        return 2
+                print(
+                    "알림: 이전 고위험 대체 동의 대기 잔여 파일을 정리하고 다시 실행한다: "
+                    + ", ".join(cleaned_names),
+                    file=sys.stderr,
+                )
+        else:
+            print("사전 검사 실패: 이전 실행의 파일이 있다(덮어쓰지 않는다) — 다른 --out 을 쓴다: "
+                  + ", ".join(p.name for p in leftovers), file=sys.stderr)
+            return 2
     cmd = build_cmd(args, composed_prompt, out, log)
     fallback_list = [f"{a}:{m}" for a, m, _ in hm.fallback_chain(cfg, config_agent)] if hm is not None else []
     if args.print_plan:
@@ -1467,8 +1926,12 @@ def _main(ctx: dict) -> int:
               file=sys.stderr)
 
     out.parent.mkdir(parents=True, exist_ok=True)
+    head_sha, head_dirty = _git_head_status(cwd)
     status: dict = {"agent": args.agent, "model": args.model, "cwd": str(cwd), "out": str(out),
                     "model_source": model_source, "effort": args.effort or None,
+                    "scope": review_scope, "head_sha": head_sha, "head_dirty": head_dirty,
+                    "s9_delivered_mode": s9_delivered_mode, "s9_delivered_tests": s9_delivered_tests,
+                    "s9_gate_target_sha": s9_gate_target_sha, "s9_gate_dirty": s9_gate_dirty,
                     "reviewer_session": {"configured": reviewer_mode, "effective": "new"},
                     "fallback_depth": args.fallback_depth, "fallback_of": args.fallback_of or None,
                     "prompt_file": str(sent_prompt_path), "prompt_archive": None,
@@ -1477,6 +1940,36 @@ def _main(ctx: dict) -> int:
                     "verdict": None, "raw_verdict": None,
                     "fresh_session": True, "matrix_triggers": matrix_triggers, "doc_audit": args.doc_audit or None,
                     "prev_status": prev_status_str, "revise_streak": prev_streak, "advice": None}
+    ctx["status"] = status
+    sent_prompt_bytes = b""
+
+    live_root = Path(__file__).resolve().parents[2]
+    live_state: dict = {"lr": None, "id": "", "ended": False, "tokens": None}
+    rt = _load_run_tokens()
+    live_module = _load_live_runs()  # 불러오며 생기는 캐시가 검토자의 변경으로 보이지 않게 지문보다 먼저
+
+    def _end_live(live_status: str, note: str | None = None) -> None:
+        if live_state["ended"] or not live_state["id"] or live_state["lr"] is None:
+            return
+        live_state["ended"] = True
+        reason = None
+        if note in ("REVISE", "BLOCK"):  # 결과 글은 판정이 끝난 뒤 여기서만 다시 읽는다. 못 찾아도 끝 기록은 남긴다
+            try:
+                reason = revise_reason(out.read_text(encoding="utf-8", errors="replace"))
+            except Exception:
+                pass
+        try:
+            live_state["lr"].end_run(
+                live_state["id"],
+                status=live_status,
+                tokens=live_state["tokens"],
+                note=note,
+                reason=reason,
+                streak=status.get("revise_streak"),
+                advice=_streak_advice(status.get("revise_streak")) if status.get("revise_streak") else None,
+            )
+        except Exception:
+            pass
 
     def finish(code: int, message: str | None = None) -> int:
         if message:
@@ -1501,9 +1994,15 @@ def _main(ctx: dict) -> int:
                 status["model_missing"] = True
                 print(f"알림: 도구가 모델 '{args.model}' 을 찾지 못했다 — 자동으로 다른 모델로 바꾸지 않는다. "
                       f"확인: python adapters/tools/harness_models.py models --agent {args.agent}", file=sys.stderr)
+        out_bytes = out.stat().st_size if out.is_file() else 0
         status.update(exit=code, message=message, stderr_tail=tail,
                       denial=denial_line,
-                      out_bytes=out.stat().st_size if out.is_file() else 0)
+                      out_bytes=out_bytes)
+        if ctx.get("snapshot_checked"):
+            if status.get("quota_exhausted") and out_bytes == 0:
+                status["prompt_archive"] = None
+            else:
+                status["prompt_archive"] = archive_sent_prompt(args.archive_prompt, sent_prompt_bytes, out, cwd)
         if code != 0 and tail:
             print(f"도구 stderr 마지막 줄: {tail}", file=sys.stderr)
         if code != 0 and status.get("denial"):
@@ -1512,6 +2011,12 @@ def _main(ctx: dict) -> int:
         verdict = status["raw_verdict"] if code == 0 else None
         status["verdict"] = verdict
         status["valid"] = code == 0
+        if status.get("timed_out"):
+            live_end = ("timeout", f"상한 초과 ({args.cap_seconds}초)")
+        elif code == 0 and verdict == "PASS":
+            live_end = ("ok", verdict)
+        else:
+            live_end = ("fail", verdict or f"검토 도구 실패 (종료 {code})")
         if verdict == "PASS":
             cur_streak: int | None = 0
             cur_advice: str | None = None
@@ -1529,7 +2034,11 @@ def _main(ctx: dict) -> int:
         status["prev_status"] = prev_status_str
         status["revise_streak"] = cur_streak
         status["advice"] = cur_advice
+        if cur_advice:
+            _warn_on_top(out, cur_streak, cur_advice)
+            status["out_bytes"] = out.stat().st_size if out.is_file() else 0
         status_path.write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8")
+        _end_live(*live_end)
         if cur_advice == "ask_user":
             print(
                 f"경고: {cur_streak}회 연속 REVISE — 더 진행하기 전에 사용자 확인을 받으라 (advice=ask_user, 차단 안 함).",
@@ -1612,6 +2121,29 @@ def _main(ctx: dict) -> int:
                         2,
                         f"실행할 수 없음: {args.bin} — {fc.format_not_found(args.agent, cli_res, option_hint='--bin <실행 파일 경로>')}",
                     )
+                live_started = datetime.now(timezone.utc)
+                lr = live_module
+                if lr is not None:
+                    try:
+                        parsed_round = _parse_round_name(out.name)
+                        run_id = lr.start_run(
+                            live_root,
+                            tool="review_run",
+                            role="reviewer",
+                            agent=args.agent,
+                            model=args.model or None,
+                            effort=args.effort or ("medium" if args.agent == "codex" else "default"),  # build_cmd 와 같은 값
+                            wo=_infer_wo(out),
+                            scope=review_scope,
+                            workdir=cwd,
+                            round_=parsed_round[1] if parsed_round is not None else None,
+                            task="문서 감사" if args.doc_audit else f"검토 ({out.name})",
+                        )
+                        live_state["lr"] = lr
+                        live_state["id"] = run_id
+                        popen_kw["env"] = lr.child_env(run_id, root=live_root, scope=cwd)
+                    except Exception:
+                        live_state["id"] = ""
                 try:
                     proc = subprocess.Popen(cmd, cwd=cwd, stdin=stdin, stdout=stdout_fh, stderr=err_fh, **popen_kw)
                 except FileNotFoundError as e:
@@ -1633,123 +2165,148 @@ def _main(ctx: dict) -> int:
                 if claude_tmp is not None:
                     claude_tmp.seek(0)
                     raw_claude_stdout = claude_tmp.read().decode("utf-8", errors="replace")
+    except BaseException as e:
+        _end_live("timeout" if status.get("timed_out") else "fail", type(e).__name__)
+        raise
     finally:
         if claude_tmp is not None:
             claude_tmp.close()
         if stdin is not subprocess.DEVNULL:
             stdin.close()
-    status["seconds"] = round(time.monotonic() - t0, 1)
-    status["finished_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    status["tool_exit"] = proc.returncode
-
-    if args.agent == "codex" and stderr_path.is_file():
-        err_txt = stderr_path.read_text(encoding="utf-8", errors="replace")
-        m_sid = SIDE_SESSION_RE.search(err_txt)
-        if m_sid:
-            status["session_id"] = m_sid.group(1)
-    if args.agent == "agy" and log.is_file():
-        try:
-            log_txt = log.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            log_txt = ""
-        m_agy_sid = AGY_SESSION_RE.search(log_txt)
-        if m_agy_sid:
-            status["session_id"] = m_agy_sid.group(1)
-    actual_model = (hm.reported_model if hm is not None else (lambda *_a: None))(
-        args.agent,
-        stderr_path.read_text(encoding="utf-8", errors="replace") if stderr_path.is_file() else "",
-        raw_claude_stdout,
-    )
-    if actual_model:
-        status["model_actual"] = actual_model
-        if hm is not None and hm.model_mismatch(args.model, actual_model):
-            print(f"알림: 요청 모델 '{args.model}' 과 도구가 밝힌 모델 '{actual_model}' 이 다르다 — "
-                  "자동으로 바꾸지 않는다 (차단 안 함)", file=sys.stderr)
-
-    claude_payload: dict | None = None
-    claude_metrics: dict | None = None
-    claude_json_err = False
-    if args.agent == "claude" and raw_claude_stdout.strip():
-        claude_payload, claude_metrics, claude_json_err = parse_claude_output(raw_claude_stdout, cwd)
-        if claude_payload is not None:
-            sid = claude_payload.get("session_id")
-            if isinstance(sid, str) and sid.strip():
-                status["session_id"] = sid.strip()
-            if claude_payload.get("api_error"):
-                status["api_error"] = claude_payload.get("api_error")
-
-    if args.agent == "claude" and claude_metrics is not None:
-        read_calls = claude_metrics["read_calls"]
-        opened_files = claude_metrics["opened_files"]
-        if args.diff_base.strip():
-            norm = (lambda s: s.lower()) if os.name == "nt" else (lambda s: s)
-            changed_cmp = {norm(p) for p in diff_meta.get("changed_files", set())}
-            index_set = diff_meta.get("index_files", set())
-            index_cmp = {norm(p) for p in index_set}
-            outside_files = sum(1 for p in opened_files if norm(p) not in changed_cmp)
-            index_used: bool | None = any(norm(p) in index_cmp for p in opened_files) if index_set else None
-        else:
-            outside_files = None
-            index_used = None
-        status["depth"] = {
-            "read_calls": read_calls,
-            "opened_files": opened_files,
-            "outside_files": outside_files,
-            "index_used": index_used,
-            "seconds": status["seconds"],
-        }
-    else:
-        status["depth"] = {
-            "read_calls": None,
-            "opened_files": None,
-            "outside_files": None,
-            "index_used": None,
-            "seconds": status["seconds"],
-        }
-
     try:
-        after = snapshot(cwd)
-    except WorkspaceReadError as e:
-        return finish(1, f"작업 폴더 변경: 실행 뒤 읽을 수 없다: {e.path}")
-    changed = sorted(set(before) ^ set(after) | {p for p in before if p in after and before[p] != after[p]})
-    status["prompt_archive"] = archive_sent_prompt(args.archive_prompt, sent_prompt_bytes, out, cwd)
-    if changed:
-        status["changed"] = changed[:50]
-        return finish(1, f"작업 폴더 변경 ({len(changed)}): {', '.join(changed[:5])} — 검토자는 읽기만 해야 한다")
-    # 도구 자체가 실패한 경우(종료 코드 ≠ 0 또는 claude is_error)만 한도 초과 대체 후보 (WO-H242 r1 F1)
-    ctx["quota_eligible"] = proc.returncode != 0 or bool(
-        args.agent == "claude" and isinstance(claude_payload, dict) and claude_payload.get("is_error"))
-    if status["timed_out"]:
-        return finish(3, f"상한 초과: {args.cap_seconds} 초 — 프로세스 트리를 끝냈다")
-    if args.agent == "claude":
-        if not raw_claude_stdout.strip():
-            out.write_text("", encoding="utf-8")
-            if proc.returncode != 0:
-                return finish(1, f"도구 실패 종료 (종료 코드 {proc.returncode})")
-            return finish(1, "결과 없음: 도구는 종료 0 이었지만 결과가 비었다 — 검토가 끝난 것이 아니다")
-        if claude_json_err or claude_payload is None:
-            out.write_text("", encoding="utf-8")
-            if proc.returncode != 0:
-                return finish(1, f"도구 실패 종료 (종료 코드 {proc.returncode})")
-            return finish(1, "도구 JSON 출력 파싱 실패: claude 응답이 유효한 JSON 객체 또는 stream-json 이 아니다")
-        res_md = str(claude_payload.get("result") or "")
-        if claude_payload.get("is_error"):
-            ctx["error_result"] = res_md[-4000:]
-            out.write_text("", encoding="utf-8")
-            return finish(1, f"도구 오류 응답 (is_error=true, {claude_payload.get('api_error') or 'error'}): {res_md[:200]}")
-        out.write_text(res_md, encoding="utf-8", newline="\n")
-        text = res_md
-    else:
-        text = out.read_text(encoding="utf-8", errors="replace") if out.is_file() else ""
-    status["raw_verdict"] = final_verdict(text)
-    if proc.returncode != 0:
-        return finish(1, f"도구 실패 종료 (종료 코드 {proc.returncode})")
-    if not text.strip():
-        return finish(1, "결과 없음: 도구는 종료 0 이었지만 결과가 비었다 — 검토가 끝난 것이 아니다"
-                         + (" (agy: 로그의 거부 줄 확인)" if args.agent == "agy" else ""))
-    if not status["raw_verdict"]:
-        return finish(1, "판정 줄 없음: 결과의 마지막 줄이 '판정: PASS|REVISE|FAIL|BLOCK' 이 아니다 — 중간에 끊긴 답일 수 있다")
-    return finish(0)
+        status["seconds"] = round(time.monotonic() - t0, 1)
+        status["finished_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        status["tool_exit"] = proc.returncode
+
+        err_txt = ""
+        log_txt = ""
+        if stderr_path.is_file():
+            try:
+                err_txt = stderr_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                err_txt = ""
+        if args.agent == "codex" and err_txt:
+            m_sid = SIDE_SESSION_RE.search(err_txt)
+            if m_sid:
+                status["session_id"] = m_sid.group(1)
+        if args.agent == "agy" and log.is_file():
+            try:
+                log_txt = log.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                log_txt = ""
+            m_agy_sid = AGY_SESSION_RE.search(log_txt)
+            if m_agy_sid:
+                status["session_id"] = m_agy_sid.group(1)
+        if rt is not None:
+            live_state["tokens"] = rt.measure(
+                args.agent,
+                started=live_started,
+                stdout=raw_claude_stdout,
+                stderr=err_txt,
+                log=log,
+            )
+        actual_model = (
+            hm.reported_model(
+                args.agent,
+                err_txt,
+                raw_claude_stdout,
+                log_text=log_txt,
+            )
+            if hm is not None
+            else None
+        )
+        if actual_model:
+            status["model_actual"] = actual_model
+            if hm is not None and hm.model_mismatch(args.model, actual_model):
+                print(f"알림: 요청 모델 '{args.model}' 과 도구가 밝힌 모델 '{actual_model}' 이 다르다 — "
+                      "자동으로 바꾸지 않는다 (차단 안 함)", file=sys.stderr)
+
+        claude_payload: dict | None = None
+        claude_metrics: dict | None = None
+        claude_json_err = False
+        if args.agent == "claude" and raw_claude_stdout.strip():
+            claude_payload, claude_metrics, claude_json_err = parse_claude_output(raw_claude_stdout, cwd)
+            if claude_payload is not None:
+                sid = claude_payload.get("session_id")
+                if isinstance(sid, str) and sid.strip():
+                    status["session_id"] = sid.strip()
+                if claude_payload.get("api_error"):
+                    status["api_error"] = claude_payload.get("api_error")
+
+        if args.agent == "claude" and claude_metrics is not None:
+            read_calls = claude_metrics["read_calls"]
+            opened_files = claude_metrics["opened_files"]
+            if args.diff_base.strip():
+                norm = (lambda s: s.lower()) if os.name == "nt" else (lambda s: s)
+                changed_cmp = {norm(p) for p in diff_meta.get("changed_files", set())}
+                index_set = diff_meta.get("index_files", set())
+                index_cmp = {norm(p) for p in index_set}
+                outside_files = sum(1 for p in opened_files if norm(p) not in changed_cmp)
+                index_used: bool | None = any(norm(p) in index_cmp for p in opened_files) if index_set else None
+            else:
+                outside_files = None
+                index_used = None
+            status["depth"] = {
+                "read_calls": read_calls,
+                "opened_files": opened_files,
+                "outside_files": outside_files,
+                "index_used": index_used,
+                "seconds": status["seconds"],
+            }
+        else:
+            status["depth"] = {
+                "read_calls": None,
+                "opened_files": None,
+                "outside_files": None,
+                "index_used": None,
+                "seconds": status["seconds"],
+            }
+
+        try:
+            after = snapshot(cwd)
+        except WorkspaceReadError as e:
+            return finish(1, f"작업 폴더 변경: 실행 뒤 읽을 수 없다: {e.path}")
+        ctx["snapshot_checked"] = True
+        changed = sorted(set(before) ^ set(after) | {p for p in before if p in after and before[p] != after[p]})
+        if changed:
+            status["changed"] = changed[:50]
+            return finish(1, f"작업 폴더 변경 ({len(changed)}): {', '.join(changed[:5])} — 검토자는 읽기만 해야 한다")
+        # 도구 자체가 실패한 경우(종료 코드 ≠ 0 또는 claude is_error)만 한도 초과 대체 후보 (WO-H242 r1 F1)
+        ctx["quota_eligible"] = proc.returncode != 0 or bool(
+            args.agent == "claude" and isinstance(claude_payload, dict) and claude_payload.get("is_error"))
+        if status["timed_out"]:
+            return finish(3, f"상한 초과: {args.cap_seconds} 초 — 프로세스 트리를 끝냈다")
+        if args.agent == "claude":
+            if not raw_claude_stdout.strip():
+                out.write_text("", encoding="utf-8")
+                if proc.returncode != 0:
+                    return finish(1, f"도구 실패 종료 (종료 코드 {proc.returncode})")
+                return finish(1, "결과 없음: 도구는 종료 0 이었지만 결과가 비었다 — 검토가 끝난 것이 아니다")
+            if claude_json_err or claude_payload is None:
+                out.write_text("", encoding="utf-8")
+                if proc.returncode != 0:
+                    return finish(1, f"도구 실패 종료 (종료 코드 {proc.returncode})")
+                return finish(1, "도구 JSON 출력 파싱 실패: claude 응답이 유효한 JSON 객체 또는 stream-json 이 아니다")
+            res_md = str(claude_payload.get("result") or "")
+            if claude_payload.get("is_error"):
+                ctx["error_result"] = res_md[-4000:]
+                out.write_text("", encoding="utf-8")
+                return finish(1, f"도구 오류 응답 (is_error=true, {claude_payload.get('api_error') or 'error'}): {res_md[:200]}")
+            out.write_text(res_md, encoding="utf-8", newline="\n")
+            text = res_md
+        else:
+            text = out.read_text(encoding="utf-8", errors="replace") if out.is_file() else ""
+        status["raw_verdict"] = final_verdict(text)
+        if proc.returncode != 0:
+            return finish(1, f"도구 실패 종료 (종료 코드 {proc.returncode})")
+        if not text.strip():
+            return finish(1, "결과 없음: 도구는 종료 0 이었지만 결과가 비었다 — 검토가 끝난 것이 아니다"
+                             + (" (agy: 로그의 거부 줄 확인)" if args.agent == "agy" else ""))
+        if not status["raw_verdict"]:
+            return finish(1, "판정 줄 없음: 결과의 마지막 줄이 '판정: PASS|REVISE|FAIL|BLOCK' 이 아니다 — 중간에 끊긴 답일 수 있다")
+        return finish(0)
+    finally:
+        _end_live("timeout" if status.get("timed_out") else "fail", "비정상 종료")
 
 
 if __name__ == "__main__":

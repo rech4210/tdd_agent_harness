@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import posixpath
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,7 @@ except ImportError:  # pragma: no cover - pytest 없는 단위 테스트용 폴�
         return _dec
 
 _RECORDED: set[tuple[str, str]] = set()
-_FOCUS_CACHE_KEY: tuple[str, int | None] | None = None
+_FOCUS_CACHE_KEY: tuple[str, int | None, int | None] | None = None
 _FOCUS_NEW: set[str] = set()
 _OLD_TEST_FILES: set[str] | None = None
 _NEW_ONLY_FILES: set[str] = set()
@@ -67,24 +68,29 @@ def _load_focus() -> tuple[set[str], set[str] | None, set[str]]:
     global _FOCUS_CACHE_KEY, _FOCUS_NEW, _OLD_TEST_FILES, _NEW_ONLY_FILES
     raw_env = os.environ.get("HARNESS_FK_FOCUS", "").strip()
     if not raw_env:
-        _FOCUS_CACHE_KEY = ("", None)
+        _FOCUS_CACHE_KEY = ("", None, None)
         _FOCUS_NEW = set()
         _OLD_TEST_FILES = None
         _NEW_ONLY_FILES = set()
         return _FOCUS_NEW, _OLD_TEST_FILES, _NEW_ONLY_FILES
 
     mtime_ns: int | None = None
+    file_size: int | None = None
     is_file = False
     p = Path(raw_env)
     try:
-        if not raw_env.lstrip().startswith("{") and p.is_file():
-            is_file = True
-            mtime_ns = p.stat().st_mtime_ns
+        if not raw_env.lstrip().startswith("{"):
+            st = p.stat()
+            if stat.S_ISREG(st.st_mode):
+                is_file = True
+                mtime_ns = st.st_mtime_ns
+                file_size = st.st_size
     except OSError:
         is_file = False
         mtime_ns = None
+        file_size = None
 
-    cache_key = (raw_env, mtime_ns)
+    cache_key = (raw_env, mtime_ns, file_size)
     if _FOCUS_CACHE_KEY == cache_key:
         return _FOCUS_NEW, _OLD_TEST_FILES, _NEW_ONLY_FILES
 
@@ -128,8 +134,13 @@ def _load_focus() -> tuple[set[str], set[str] | None, set[str]]:
     return _FOCUS_NEW, _OLD_TEST_FILES, _NEW_ONLY_FILES
 
 
-def _is_new_nodeid(nodeid: str, when: str = "call") -> bool:
-    focus_new, old_files, new_only_files = _load_focus()
+def _is_new_with_focus(
+    nodeid: str,
+    when: str,
+    focus_new: set[str],
+    old_files: set[str] | None,
+    new_only_files: set[str],
+) -> bool:
     if when == "collect" and "::" not in nodeid:
         norm_f = _canon_file(nodeid)
         if not norm_f:
@@ -143,6 +154,11 @@ def _is_new_nodeid(nodeid: str, when: str = "call") -> bool:
     if not base_nid:
         return False
     return base_nid in focus_new
+
+
+def _is_new_nodeid(nodeid: str, when: str = "call") -> bool:
+    focus_new, old_files, new_only_files = _load_focus()
+    return _is_new_with_focus(nodeid, when, focus_new, old_files, new_only_files)
 
 
 def _record_first_killer(nodeid: str, when: str) -> None:
@@ -201,7 +217,20 @@ def pytest_collection_modifyitems(items: list[Any]) -> None:
         return
     if os.environ.get("HARNESS_FK_ORDER") != "1":
         return
-    items.sort(key=lambda i: _is_new_nodeid(getattr(i, "nodeid", "")))
+    if not items:
+        return
+    focus_new, old_files, new_only_files = _load_focus()
+    if not focus_new:
+        return
+    items.sort(
+        key=lambda i: _is_new_with_focus(
+            getattr(i, "nodeid", ""),
+            "call",
+            focus_new,
+            old_files,
+            new_only_files,
+        )
+    )
 
 
 def pytest_runtest_logreport(report: Any) -> None:

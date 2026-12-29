@@ -18,6 +18,7 @@ worker-cmd 의 {model} · {effort} 자리에 넣는다(비면 자리와 바로 �
 
 from __future__ import annotations
 
+import contextlib
 import argparse
 import fnmatch
 import hashlib
@@ -30,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -290,6 +292,34 @@ def _load_proc_tree():
     import proc_tree  # type: ignore
 
     return proc_tree
+
+
+def _load_run_tokens():
+    """실행이 쓴 토큰을 읽는 모듈 (WO-H252, 이 폴더의 run_tokens.py). 없으면 None."""
+    if str(Path(__file__).resolve().parent) not in sys.path:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import run_tokens  # type: ignore
+    except Exception:
+        return None
+    return run_tokens
+
+
+def _load_live_runs():
+    """작업 현황판 실행 기록 모듈 (WO-H251, harness/live_runs.py). 없으면 None."""
+    harness_dir = str(Path(__file__).resolve().parents[2] / "harness")
+    if harness_dir not in sys.path:
+        sys.path.insert(0, harness_dir)
+    try:
+        import live_runs  # type: ignore
+    except Exception:
+        return None
+    return live_runs
+
+
+def _parse_round_int(raw: str) -> int | None:
+    m = re.match(r"^r?(\d+)$", (raw or "").strip(), re.IGNORECASE)
+    return int(m.group(1)) if m else None
 
 
 def resolve_worker_bin(exe: str) -> str:
@@ -1006,6 +1036,12 @@ def _literal_worker_model(template_argv: list[str]) -> str:
     """worker-cmd 에 직접 적은 모델 이름(`--model X` · `-m X` · `--model=X`). 없으면 빈 문자열."""
     for i, tok in enumerate(template_argv):
         val = ""
+        if tok == "-m":  # `python -u -m 모듈` 의 -m 은 모델이 아니다. 스크립트나 모듈 뒤의 -m 은 작업자의 옵션이다
+            k = i - 1
+            while k >= 0 and template_argv[k].startswith("-") and template_argv[k] != "-m":
+                k -= 1
+            if k >= 0 and re.fullmatch(r"py(thon[\d.]*w?)?(\.exe)?", re.split(r"[\\/]", template_argv[k])[-1], re.IGNORECASE):
+                continue
         if tok in ("--model", "-m") and i + 1 < len(template_argv):
             val = template_argv[i + 1]
         elif tok.startswith("--model="):
@@ -1807,6 +1843,7 @@ def main(argv: list[str] | None = None) -> int:
                 session_reset_note=session_reset_note,
             )
             prompt_file = _write_temp_prompt(prompt_text, root, work_dir)
+            agy_log: Path | None = None
             try:
                 try:
                     s_args = _build_session_args(session_backend, resume_sid)
@@ -1870,53 +1907,124 @@ def main(argv: list[str] | None = None) -> int:
                 worker_stderr = ""
                 worker_rc = 0
                 pt = _load_proc_tree()
+                lr = _load_live_runs()
+                live_run_id = ""
+                live_status = "fail"
+                live_note: str | None = None
+                rt = _load_run_tokens()
+                if rt is not None and Path(worker_argv[0]).name.lower() in ("agy", "agy.exe") and not any(
+                    a.split("=")[0] in ("--log-file", "-log-file") for a in worker_argv
+                ):
+                    # 이 실행의 대화 번호를 확실히 알기 위한 실행 전용 로그 (WO-H252). 감싼 스크립트에는 붙이지 않는다
+                    agy_log = prompt_file.with_suffix(".log")
+                    worker_argv = [worker_argv[0], "--log-file", str(agy_log), *worker_argv[1:]]
+                live_started = datetime.now(timezone.utc)
+                worker_env: dict[str, str] | None = None
+                if lr is not None:
+                    try:
+                        cmd_model, cmd_effort = rt.model_effort(worker_argv) if rt is not None else ("", "")
+                        live_run_id = lr.start_run(
+                            root,
+                            tool="delegate_feedback",
+                            role="implementer",
+                            agent=args.agent.strip() or None,
+                            model=cmd_model or active_model or None,
+                            effort=cmd_effort or (active_effort if any("{effort}" in t for t in worker_template_argv) else "")
+                            or ("default" if rt is not None and rt.known_tool(worker_argv) else None),
+                            wo=args.wo or None,
+                            round_=_parse_round_int(args.round) or it,
+                            task=f"{args.wo} 구현 ({it}/{args.max_iters})",
+                            workdir=work_dir,
+                        )
+                        worker_env = lr.child_env(live_run_id, root=root, scope=work_dir)
+                    except Exception:
+                        live_run_id = ""
+                        worker_env = None
                 try:
-                    # 파이프 대신 임시 파일로 받아 손자 프로세스가 출력 핸들을 물고 있어도 대기가 풀리게 한다.
-                    with tempfile.TemporaryFile() as out_fh, tempfile.TemporaryFile() as err_fh:
-                        proc = subprocess.Popen(
-                            worker_argv,
-                            shell=False,
-                            cwd=str(work_dir),
-                            stdin=subprocess.DEVNULL,
-                            stdout=out_fh,
-                            stderr=err_fh,
-                            **pt.popen_group_kwargs(),
+                    try:
+                        # 파이프 대신 임시 파일로 받아 손자 프로세스가 출력 핸들을 물고 있어도 대기가 풀리게 한다.
+                        with tempfile.TemporaryFile() as out_fh, tempfile.TemporaryFile() as err_fh:
+                            proc = subprocess.Popen(
+                                worker_argv,
+                                shell=False,
+                                cwd=str(work_dir),
+                                stdin=subprocess.DEVNULL,
+                                stdout=out_fh,
+                                stderr=err_fh,
+                                env=worker_env,
+                                **pt.popen_group_kwargs(),
+                            )
+                            try:
+                                proc.wait(timeout=args.worker_timeout)
+                            except subprocess.TimeoutExpired:
+                                worker_timed_out = True
+                                pt.kill_tree(proc)
+                            out_fh.seek(0)
+                            err_fh.seek(0)
+                            worker_stdout = out_fh.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
+                            worker_stderr = err_fh.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
+                            worker_rc = proc.returncode if proc.returncode is not None else -1
+                            if worker_timed_out:
+                                live_status = "timeout"
+                                live_note = f"시간 상한 초과 ({args.worker_timeout}초)"
+                            elif worker_rc == 0:
+                                told = _detect_worker_stop_signal(
+                                    _extract_worker_response(worker_stdout, worker_stderr), raw_stdout=worker_stdout
+                                )[0]
+                                live_status = "fail" if told else "ok"
+                                live_note = {None: None, "dispute": "작업자가 이의를 제기함"}.get(told, "작업자가 막혔다고 보고함")
+                            else:
+                                live_status = "fail"
+                                live_note = f"exit {worker_rc}"
+                    except OSError as err:
+                        live_status = "fail"
+                        live_note = type(err).__name__
+                        exe_name = worker_argv[0] if worker_argv else ""
+                        if fc is not None and cli_res is not None and cli_res.path is None:
+                            option_hint = '--worker-cmd "<실행 파일 경로> ..."'
+                            msg = (
+                                f"작업자 실행 파일 없음/실행 불가: {exe_name} ({err}) — "
+                                f"{fc.format_not_found(exe_name, cli_res, option_hint=option_hint)}"
+                            )
+                        else:
+                            msg = f"작업자 실행 파일 없음/실행 불가: {exe_name} ({err}) — PATH 설치 여부나 실행 파일 경로를 확인하세요"
+                        iterations.append(
+                            {
+                                "iter": it,
+                                "worker_rc": 127,
+                                "feedback_rc": None,
+                                "passed": False,
+                                "summary": msg,
+                                "session_mode": "continue" if continuing_session else "fresh",
+                                "session_id": resume_sid,
+                            }
                         )
+                        print(f"오류: {msg}", file=sys.stderr)
+                        env_abort = True
+                        break
+                    except Exception as err:
+                        live_status = "fail"
+                        live_note = type(err).__name__
+                        raise
+                finally:
+                    if lr is not None and live_run_id:
                         try:
-                            proc.wait(timeout=args.worker_timeout)
-                        except subprocess.TimeoutExpired:
-                            worker_timed_out = True
-                            pt.kill_tree(proc)
-                        out_fh.seek(0)
-                        err_fh.seek(0)
-                        worker_stdout = out_fh.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
-                        worker_stderr = err_fh.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
-                        worker_rc = proc.returncode if proc.returncode is not None else -1
-                except OSError as err:
-                    exe_name = worker_argv[0] if worker_argv else ""
-                    if fc is not None and cli_res is not None and cli_res.path is None:
-                        msg = (
-                            f"작업자 실행 파일 없음/실행 불가: {exe_name} ({err}) — "
-                            f"{fc.format_not_found(exe_name, cli_res, option_hint='--worker-cmd \"<실행 파일 경로> ...\"')}"
-                        )
-                    else:
-                        msg = f"작업자 실행 파일 없음/실행 불가: {exe_name} ({err}) — PATH 설치 여부나 실행 파일 경로를 확인하세요"
-                    iterations.append(
-                        {
-                            "iter": it,
-                            "worker_rc": 127,
-                            "feedback_rc": None,
-                            "passed": False,
-                            "summary": msg,
-                            "session_mode": "continue" if continuing_session else "fresh",
-                            "session_id": resume_sid,
-                        }
-                    )
-                    print(f"오류: {msg}", file=sys.stderr)
-                    env_abort = True
-                    break
+                            live_tokens = rt.measure(
+                                session_backend if session_backend != "none" else args.agent.strip().lower(),
+                                started=live_started,
+                                stdout=worker_stdout,
+                                stderr=worker_stderr,
+                                log=agy_log,
+                                resumed=resume_sid,
+                            ) if rt is not None else None
+                            lr.end_run(live_run_id, status=live_status, tokens=live_tokens, note=live_note)
+                        except Exception:
+                            pass
             finally:
                 prompt_file.unlink(missing_ok=True)
+                if agy_log is not None:  # 우리가 만든 로그만 지운다
+                    with contextlib.suppress(OSError):
+                        agy_log.unlink(missing_ok=True)
 
             worker_response = _extract_worker_response(worker_stdout, worker_stderr)
             last_worker_response = worker_response

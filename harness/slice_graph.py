@@ -503,7 +503,12 @@ def find_import_warnings(
     target_slice_id: str | None,
 ) -> list[dict]:
     adj = dependency_adj(slices, contracts)
-    targets = [target_slice_id] if target_slice_id else list(slices.keys())
+    if target_slice_id:
+        targets = [target_slice_id]
+    else:
+        # 전체 점검에서는 이미 종료된 슬라이스의 현재 HEAD AST 가 이후 슬라이스를 import 해 생기는 거짓 경고를 제외한다
+        pat = _closed_tag_pattern()
+        targets = [sid for sid, spec in slices.items() if not _is_closed_slice(sid, spec, pat)]
     warnings: list[dict] = []
     seen_warn: set[tuple[str, str, str, str]] = set()
 
@@ -763,6 +768,10 @@ def _has_closed_tag(ident: str, pat: str) -> bool:
     return resolve_commit(f"refs/tags/{tname}") is not None
 
 
+def _is_closed_slice(sid: str, spec: SliceSpec, pat: str) -> bool:
+    return bool((spec.wo and _has_closed_tag(spec.wo, pat)) or _has_closed_tag(sid, pat))
+
+
 def _unfenced_lines(lines: list[str]) -> list[tuple[int, str]]:
     out: list[tuple[int, str]] = []
     fence: str | None = None
@@ -886,7 +895,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
         done_list = []
         done_set = set()
         for sid, spec in slices.items():
-            if (spec.wo and _has_closed_tag(spec.wo, pat)) or _has_closed_tag(sid, pat):
+            if _is_closed_slice(sid, spec, pat):
                 done_list.append(sid)
                 done_set.add(sid)
         for spec in slices.values():

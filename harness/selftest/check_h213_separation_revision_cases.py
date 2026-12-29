@@ -169,19 +169,19 @@ def cases_session(base: Path) -> list[tuple[str, bool, str]]:
                  r.returncode == 1 and len(events(repo, "role_session")) == 1,
                  f"code={r.returncode} out={(r.stdout + r.stderr)[-200:]}"))
 
-    r = mark(repo, "review", "claude-duet", "--round", "1", "--defects", "0", "--wo", "WO-1", "--session", "sess-A")
+    r = mark(repo, "review", "claude-remote", "--round", "1", "--defects", "0", "--wo", "WO-1", "--session", "sess-A")
     rows.append(("S03 검토 세션 = 구현 세션 → 종료 1 · review_run 기록 안 함",
                  r.returncode == 1 and events(repo, "review_run") == [],
                  f"code={r.returncode} out={(r.stdout + r.stderr)[-200:]}"))
 
-    r = mark(repo, "review", "claude-duet", "--round", "1", "--defects", "0", "--wo", "WO-1", "--session", "sess-B")
+    r = mark(repo, "review", "claude-remote", "--round", "1", "--defects", "0", "--wo", "WO-1", "--session", "sess-B")
     rv = events(repo, "review_run")
     rows.append(("S04 다른 세션 → 종료 0 · reviewer_session · reviewer_role=reviewer · session_check=distinct",
                  r.returncode == 0 and len(rv) == 1 and rv[0].get("reviewer_session") == "sess-B"
                  and rv[0].get("reviewer_role") == "reviewer" and rv[0].get("session_check") == "distinct",
                  f"code={r.returncode} ev={rv}"))
 
-    r = mark(repo, "review", "claude-duet", "--round", "2", "--defects", "0", "--wo", "WO-1")
+    r = mark(repo, "review", "claude-remote", "--round", "2", "--defects", "0", "--wo", "WO-1")
     rv = events(repo, "review_run")
     rows.append(("S05 검토 세션 없음 → 종료 0 · stderr 경고 · session_check=unverified (병목 없음)",
                  r.returncode == 0 and len(rv) == 2 and rv[-1].get("session_check") == "unverified"
@@ -333,7 +333,7 @@ def cases_fasttrack(base: Path) -> list[tuple[str, bool, str]]:
     return rows
 
 
-# ---------------------------------------------------------------- T. r3 (Duet r1 지적, 사용자 결정 2026-12-20)
+# ---------------------------------------------------------------- T. r3 (외부 검토 r1 지적, 사용자 결정 2026-12-20)
 def cases_r3(base: Path) -> list[tuple[str, bool, str]]:
     rows: list[tuple[str, bool, str]] = []
     repo = make_repo(base, "r3ta")
@@ -385,7 +385,7 @@ def cases_r3(base: Path) -> list[tuple[str, bool, str]]:
     rows.append(("T05 kpi: 같은 표에 '세션 미확인' 행 — session_check=unverified 검토 수(2)",
                  k.returncode == 0 and cells.get("세션 미확인") == "2", f"code={k.returncode} cells={cells} err={k.stderr[-300:]}"))
 
-    # Duet r2 지적 3: 앞부분이 길게 같은 비 UUID 세션 ID (예: session_01AgSUd...) 를 같은 세션으로 보지 않는다
+    # 외부 검토 r2 지적 3: 앞부분이 길게 같은 비 UUID 세션 ID (예: session_01AgSUd...) 를 같은 세션으로 보지 않는다
     repo4 = make_repo(base, "r5pre")
     a, b = "session_01AgSUd24rTMGg9aLoraZDfF", "session_01AgSUd2RGXoncZEP3hJv6Cq"
     mark(repo4, "session", "--wo", "WO-1", "--role", "implementer", "--value", a)
@@ -399,7 +399,7 @@ def cases_r3(base: Path) -> list[tuple[str, bool, str]]:
 
 
 def cases_r5_fast(base: Path) -> list[tuple[str, bool, str]]:
-    """Duet r2 지적 4: 패스트트랙 예외의 쌍 한정을 GA · session 경로에서 지킨다."""
+    """외부 검토 r2 지적 4: 패스트트랙 예외의 쌍 한정을 GA · session 경로에서 지킨다."""
     rows: list[tuple[str, bool, str]] = []
     repo = make_repo(base, "r5fast", roles=FAST_ROLES)
     mark(repo, "classify", "근거", "--wo", "WO-36", "--tier", "T3", "--risk", "low", "--basis", "prospective", "--by", "lead")
@@ -575,7 +575,7 @@ def cases_mark_depth(base: Path) -> list[tuple[str, bool, str]]:
                  and not e.get("shallow") and "얕은" not in r.stdout + r.stderr,
                  f"code={r.returncode} ev={e} out={(r.stdout + r.stderr)[-200:]}"))
 
-    r = mark(repo, "review", "duet", "--round", "2", "--defects", "0", "--wo", "WO-1", "--outside-files", "0",
+    r = mark(repo, "review", "remote-rev", "--round", "2", "--defects", "0", "--wo", "WO-1", "--outside-files", "0",
              "--read-calls", "2", "--seconds", "30", "--index-used", "no")
     e = (events(repo, "review_run") or [{}])[-1]
     rows.append(("D08 손 기록 탐색량 기준 미달(바깥 0 · 읽기 2) → 종료 0 · stderr '경고: 얕은 검토' · shallow true",
@@ -583,8 +583,8 @@ def cases_mark_depth(base: Path) -> list[tuple[str, bool, str]]:
                  and e.get("index_used") is False and "얕은 검토" in r.stdout + r.stderr,
                  f"code={r.returncode} ev={e} out={(r.stdout + r.stderr)[-200:]}"))
 
-    r = mark(repo, "review", "duet", "--round", "3", "--defects", "0", "--wo", "WO-1", "--read-calls", "-1")
-    r2 = mark(repo, "review", "duet", "--round", "3", "--defects", "0", "--wo", "WO-1", "--index-used", "maybe")
+    r = mark(repo, "review", "remote-rev", "--round", "3", "--defects", "0", "--wo", "WO-1", "--read-calls", "-1")
+    r2 = mark(repo, "review", "remote-rev", "--round", "3", "--defects", "0", "--wo", "WO-1", "--index-used", "maybe")
     rows.append(("D09 탐색량 인자 형식 오류(음수 · yes/no 밖) → 종료 2", r.returncode == 2 and r2.returncode == 2,
                  f"codes={r.returncode},{r2.returncode}"))
 
@@ -614,8 +614,80 @@ def cases_constitution(base: Path) -> list[tuple[str, bool, str]]:
     sess = [l for l in text.splitlines() if "다른 세션" in l]
     ok = (p.returncode == 0 and len(sess) == 5 and all("막" in l for l in sess)
           and any("test_author" in l and "implementer" in l for l in sess))
-    return [("C01 헌법: session_pairs 5 쌍을 '다른 세션 (같으면 막음)' 줄로 적는다", ok,
+    rows = [("C01 헌법: session_pairs 5 쌍을 '다른 세션 (같으면 막음)' 줄로 적는다", ok,
              f"code={p.returncode} sess={sess} err={p.stderr[-200:]}")]
+
+    default_roles = (ROOT / "templates" / "config" / "roles.toml").read_text(encoding="utf-8")
+    repo_v3 = make_repo(base, "const-v3", roles=default_roles)
+    outf_v3 = base / "constitution-v3.md"
+    p3 = subprocess.run([PY, "-B", "harness/constitution.py", "--write", "--out", str(outf_v3)], cwd=repo_v3,
+                        capture_output=True, text=True, encoding="utf-8")
+    text3 = outf_v3.read_text(encoding="utf-8") if outf_v3.is_file() else ""
+    sess3 = [l for l in text3.splitlines() if "다른 세션" in l]
+    ok3 = (p3.returncode == 0 and len(sess3) == 4 and all("막" in l for l in sess3)
+           and "test_author ≠ implementer" not in text3)
+    rows.append(("C02 헌법(기본 v3): session_pairs 4 쌍만 '다른 세션 (같으면 막음)' 줄로 적고 test_author ≠ implementer 없음",
+                 ok3, f"code={p3.returncode} sess={sess3} err={p3.stderr[-200:]}"))
+    return rows
+
+
+def cases_v3_defaults(base: Path) -> list[tuple[str, bool, str]]:
+    """실제 기본 templates/config/roles.toml (v3) 로 같은 세션 구현 허용 · 같은 세션 검토 차단을 실행 확인."""
+    rows: list[tuple[str, bool, str]] = []
+    default_roles = (ROOT / "templates" / "config" / "roles.toml").read_text(encoding="utf-8")
+    repo = make_repo(base, "v3-default", roles=default_roles)
+    shutil.copytree(ROOT / "templates" / "config" / "rules", repo / "templates" / "config" / "rules")
+    subprocess.run(["git", "add", "templates"], cwd=repo, capture_output=True, check=True)
+    subprocess.run(["git", "commit", "-qm", "add rules"], cwd=repo, capture_output=True, check=True)
+
+    r_ta = mark(repo, "session", "--wo", "WO-V3", "--role", "test_author", "--value", "sess-L")
+    r_im = mark(repo, "session", "--wo", "WO-V3", "--role", "implementer", "--value", "sess-L")
+    code_ok, out_ok, _ = ga(repo)
+    rows.append(("F05 기본 v3: 같은 세션(sess-L) test_author + implementer → mark.py session 통과(0) · GA 통과(0)",
+                 r_ta.returncode == 0 and r_im.returncode == 0 and code_ok == 0 and out_ok.get("violations") == [],
+                 f"ta={r_ta.returncode} im={r_im.returncode} ga={code_ok} out={json.dumps(out_ok, ensure_ascii=False)[:300]}"))
+
+    # 같은 세션 및 --parent 자손 세션의 검토(reviewer / adversary)는 여전히 막힌다
+    mark_fails = {
+        "rev-direct": mark(repo, "review", "r1", "--round", "1", "--defects", "0", "--wo", "WO-V3",
+                           "--role", "reviewer", "--session", "sess-L"),
+        "adv-direct": mark(repo, "review", "r2", "--round", "1", "--defects", "0", "--wo", "WO-V3",
+                           "--role", "adversary", "--session", "sess-L"),
+        "rev-child": mark(repo, "review", "r3", "--round", "1", "--defects", "0", "--wo", "WO-V3",
+                          "--role", "reviewer", "--session", "sess-L-child", "--parent", "sess-L"),
+        "adv-child": mark(repo, "review", "r4", "--round", "1", "--defects", "0", "--wo", "WO-V3",
+                          "--role", "adversary", "--session", "sess-L-adv", "--parent", "sess-L"),
+    }
+    rows.append(("F06 기본 v3: 같은 세션 · --parent 자손 세션의 reviewer/adversary → mark.py review 모두 차단(1) · 기록 없음",
+                 all(p.returncode == 1 for p in mark_fails.values()) and events(repo, "review_run") == [],
+                 f"codes={{k: v.returncode for k, v in mark_fails.items()}} -> "
+                 f"{ {k: v.returncode for k, v in mark_fails.items()} }"))
+
+    # 별도 WO 에서 시험만/구현만 기록해도 원장 손 기록 검토 겹침(직접 · --parent 자손)을 GA 가 [세션] 위반으로 막는다
+    ga_cases = [
+        ("ta-rev", "WO-10", "test_author", "reviewer", "sess-T", "sess-T", None),
+        ("ta-adv-child", "WO-11", "test_author", "adversary", "sess-TA", "sess-TA-sub", "sess-TA"),
+        ("im-rev", "WO-12", "implementer", "reviewer", "sess-I", "sess-I", None),
+        ("im-adv-child", "WO-13", "implementer", "adversary", "sess-IA", "sess-IA-sub", "sess-IA"),
+    ]
+    ga_results: dict[str, int] = {}
+    for label, wo, writer_role, rev_role, wsess, rsess, rparent in ga_cases:
+        sub = make_repo(base, f"v3-ga-{label}", roles=default_roles)
+        shutil.copytree(ROOT / "templates" / "config" / "rules", sub / "templates" / "config" / "rules")
+        subprocess.run(["git", "add", "templates"], cwd=sub, capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-qm", "add rules"], cwd=sub, capture_output=True, check=True)
+        mr = mark(sub, "session", "--wo", wo, "--role", writer_role, "--value", wsess)
+        assert mr.returncode == 0, f"mark failed for {label}: {mr.stderr}"
+        ev = {"kind": "review_run", "reviewer": "hand", "round": 1, "contract_defects": 0, "new_defects": None,
+              "wo": wo, "reviewer_session": rsess, "reviewer_role": rev_role}
+        if rparent is not None:
+            ev["reviewer_parent"] = rparent
+        append_event(sub, ev)
+        c, out, _ = ga(sub)
+        ga_results[label] = c if any("[세션]" in v and wo in v for v in out.get("violations") or []) else -1
+    rows.append(("F07 기본 v3: 원장 손 기록(test_author/implementer ↔ reviewer/adversary, 직접·--parent 자손) → GA 모두 [세션] 위반(1)",
+                 all(v == 1 for v in ga_results.values()), f"results={ga_results}"))
+    return rows
 
 
 def cases_activation(base: Path) -> list[tuple[str, bool, str]]:
@@ -643,7 +715,7 @@ def cases_defaults() -> list[tuple[str, bool, str]]:
     want_adv = {frozenset(p) for p in (("implementer", "reviewer"), ("implementer", "adversary"),
                                        ("test_author", "mutation_auditor"), ("test_author", "adversary"))}
     want_sess = {frozenset(p) for p in (("implementer", "reviewer"), ("implementer", "adversary"),
-                                        ("test_author", "implementer"), ("test_author", "reviewer"), ("test_author", "adversary"))}
+                                        ("test_author", "reviewer"), ("test_author", "adversary"))}
     for rel in ("config/roles.toml", "templates/config/roles.toml"):
         f = ROOT / rel
         if not f.is_file():
@@ -652,7 +724,7 @@ def cases_defaults() -> list[tuple[str, bool, str]]:
         sep = tomllib.loads(f.read_text(encoding="utf-8")).get("separation", {})
         adv = {frozenset(p) for p in sep.get("advisory_pairs", [])}
         sess = {frozenset(p) for p in sep.get("session_pairs", [])}
-        rows.append((f"F01 {rel}: pairs = [] · advisory_pairs = 계열 4 쌍(문서 쌍 제외, WO-H247) · session_pairs = 세션 5 쌍 (HD-127 은 세션 기준으로 유지)",
+        rows.append((f"F01 {rel}: pairs = [] · advisory_pairs = 계열 4 쌍(문서 쌍 제외, WO-H247) · session_pairs = 세션 4 쌍(WO-H312, test_author↔implementer 제거)",
                      sep.get("pairs") == [] and adv == want_adv and sess == want_sess,
                      f"pairs={sep.get('pairs')} adv={sorted(map(sorted, adv))} sess={sorted(map(sorted, sess))}"))
     tpl = tomllib.loads((ROOT / "templates" / "config" / "roles.toml").read_text(encoding="utf-8")).get("separation", {})
@@ -670,7 +742,7 @@ def main() -> int:
     rows: list[tuple[str, bool, str]] = []
     try:
         for fn in (cases_family, cases_session, cases_lineage, cases_fasttrack, cases_r3, cases_r5_fast, cases_depth_and_readonly, cases_mark_depth, cases_constitution,
-                   cases_activation):
+                   cases_activation, cases_v3_defaults):
             try:
                 rows.extend(fn(base))
             except Exception as e:  # 한 묶음의 예외가 나머지 사례를 가리지 않게

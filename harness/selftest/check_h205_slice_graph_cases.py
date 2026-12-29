@@ -449,6 +449,64 @@ hold = "보류 이유"
             case(f"S27c-{idx} 잘못된 hold({bad_hold}) → plan/check 모두 종료 2",
                  rc_pl == 2 and rc_ck == 2 and "hold" in out_pl and "hold" in out_ck,
                  f"pl={rc_pl}:{out_pl[-120:]} ck={rc_ck}:{out_ck[-120:]}")
+
+        # S28 (WO-H283) 전체 점검(target_slice_id=None)에서는 종료 태그가 있는 완료 슬라이스발 거짓 import 경고를 제외하고,
+        # 활성 슬라이스와 --slice <완료슬라이스> 명시 점검은 기존대로 검사한다
+        c28 = '''[slice.WO-1]
+title = "과거 완료"
+files = ["src/pkg/domain/paths.py"]
+depends = []
+
+[slice.S02]
+title = "wo 기반 완료"
+wo = "WO-2"
+files = ["src/pkg/domain/sessions.py"]
+depends = ["WO-1"]
+
+[slice.WO-3]
+title = "나중 추가"
+files = ["src/pkg/domain/later.py"]
+depends = ["S02"]
+
+[slice.WO-4]
+title = "활성 미선언"
+files = ["src/pkg/domain/jobs.py"]
+depends = []
+'''
+        p, _ = fresh(base, "s28", c28, {
+            "src/pkg/__init__.py": "",
+            "src/pkg/domain/__init__.py": "",
+            "src/pkg/domain/paths.py": "from pkg.domain import later\nX = 1\n",
+            "src/pkg/domain/sessions.py": "from pkg.domain import later\nS = 1\n",
+            "src/pkg/domain/later.py": "L = 1\n",
+            "src/pkg/domain/jobs.py": "from pkg.domain import paths\nJ = 1\n",
+        })
+        git(p, "tag", "wo1-closed")
+        git(p, "tag", "wo2-closed")
+        code, doc, out = sg(p, "check")
+        imp_all = [
+            (w.get("from"), w.get("to"))
+            for w in doc.get("warnings", [])
+            if isinstance(w, dict) and w.get("kind") == "import"
+        ]
+        case("S28a 전체 점검: 완료 슬라이스(WO-1 · S02) 거짓 import 경고 0건, 활성 슬라이스(WO-4) 미선언 import 유지",
+             code == 0 and kinds(doc) == [] and imp_all == [("WO-4", "WO-1")], out)
+        code, doc, out = sg(p, "check", "--slice", "WO-1")
+        imp_w1 = [
+            (w.get("from"), w.get("to"))
+            for w in doc.get("warnings", [])
+            if isinstance(w, dict) and w.get("kind") == "import"
+        ]
+        case("S28b --slice WO-1(완료 슬라이스 명시): 기존대로 검사되어 미래 모듈(WO-3) 미선언 import 경고 발생",
+             code == 0 and kinds(doc) == [] and imp_w1 == [("WO-1", "WO-3")], out)
+        code, doc, out = sg(p, "check", "--slice", "S02")
+        imp_s2 = [
+            (w.get("from"), w.get("to"))
+            for w in doc.get("warnings", [])
+            if isinstance(w, dict) and w.get("kind") == "import"
+        ]
+        case("S28c --slice S02(wo 태그 완료 슬라이스 명시): 기존대로 검사되어 미래 모듈(WO-3) 미선언 import 경고 발생",
+             code == 0 and kinds(doc) == [] and imp_s2 == [("S02", "WO-3")], out)
     finally:
         shutil.rmtree(base, ignore_errors=True)
 

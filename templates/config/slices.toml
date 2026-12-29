@@ -11,6 +11,8 @@
 # - mutation_config: (선택) 변이 도구 추가·덮어쓰기 설정. 생략하거나 추가 키(예: also_copy)만 적으면 실행기가 files 와
 #   tests(또는 override.G2)에서 변이 대상과 테스트 선택을 자동 도출한다. 도구가 프로젝트 파일(예: pyproject.toml)만 읽는 경우,
 #   실행기가 그 파일의 값이 도출·병합된 값과 같은지 확인하고 다르면 G6 을 실패시킨다 (`run_gates.py --print-mutation-config --slice <ID>`)
+# - title: 일감 이름. 사용자가 화면과 보고에서 보는 말이다. 끝나면 사용자가 무엇을 할 수 있는지 25자 안팎의 쉬운 말로 적는다.
+#   뜻이 분명해지거나 검색에 도움이 되는 기술 용어와 제품명은 살린다. 자세한 구현은 작업 지시서에 적는다 (예: "워크트리별로 진행 상황 보기")
 # - depends: 선행 완료가 필요한 슬라이스 ID 목록
 # - why: 선행 사유 맵 ({ "<의존 ID>" = "사유" }). 키는 depends 안에 있어야 한다
 # - uses: 이 슬라이스가 참조하는 계약 목록 (["<공급 ID>.<계약 이름>"]). 참조하는 계약은 locked 가 있어야 통과
@@ -21,7 +23,7 @@
 #
 # 예:
 # [slice.WO-01]
-# title = "금액 값 객체 (Money)"
+# title = "금액을 틀리지 않게 더하고 빼기"
 # files = ["src/<package>/domain/money.py"]
 #
 # [slice.WO-01.contract.api]
@@ -30,7 +32,7 @@
 # locked = "<잠근 커밋 해시>"
 #
 # [slice.WO-02]
-# title = "결제 유스케이스"
+# title = "카드로 결제하기"
 # files = ["src/<package>/app/pay.py"]
 # depends = ["WO-01"]
 # why = { "WO-01" = "금액 연산 정책 사용" }

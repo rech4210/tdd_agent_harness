@@ -5,6 +5,8 @@ Core(harness/) 는 이 모듈의 함수만 부른다. 다른 언어 어댑터는
 
 계약 (Core ↔ Adapter)
 - resolve_command(cmd) -> list[str]
+- prepare_command_env(cmd, env) -> dict[str, str]     (선택) opt-in 명령 실행 환경 보강(pytest 우선순위 플러그인 주입, 기본 판정 게이트 미사용, WO-H291)
+- run_priority_tests(test_args, *, plan_file, cwd=None, env=None, maxfail=1) -> CompletedProcess (선택) opt-in 빠른 실패 우선순위 테스트 실행 (WO-H291)
 - stale_artifacts() -> list[str]                      실행 전 지울 도구 산출물 (저장소 루트 기준)
 - read_coverage(path) -> {file: {branches_total, branches_covered, lines_total, lines_covered[, functions_total, functions_covered]}}
 - mutation_config_mismatch(expected) -> str          빈 문자열이면 일치
@@ -26,6 +28,7 @@ Core(harness/) 는 이 모듈의 함수만 부른다. 다른 언어 어댑터는
 - is_test_path(rel) -> bool                            (선택) 상대 경로가 테스트 파일인지 판별 (WO-H214)
 - mutation_run_summary(gate) -> {"all_mutants": set[str], "detected_mutants": set[str]} | None (선택) 본 변이 실행의 변이 ID · 잡힌 변이 집합 (WO-H214 R6-6)
 - collect_survived_mutants(gate) -> list[dict]          (선택) 생존 변이 정규화 메타 목록 (WO-H227 HW-42)
+- collect_mutation_cost_diagnostics(gate, ...) -> dict  (선택) G6 비차단 변이 비용 진단 수집 (WO-H313)
 """
 
 from __future__ import annotations
@@ -44,6 +47,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
 import tomllib
 import uuid
 from pathlib import Path
@@ -123,6 +127,148 @@ def resolve_command(cmd: list[str]) -> list[str]:
         if (scripts / name).is_file():
             return [str(scripts / name), *cmd[1:]]
     return cmd
+
+
+PRIORITY_PLUGIN_DIR = Path(__file__).resolve().parent / "pytest_plugins"
+
+
+def _is_pytest_command(cmd: list[str]) -> bool:
+    if not isinstance(cmd, list) or not cmd:
+        return False
+    return _pytest_arg_start([str(x) for x in cmd]) is not None
+
+
+def _has_python_isolated_flag(tokens: list[str]) -> bool:
+    """python -I / -E 등 PYTHONPATH 를 무시하는 격리 인터프리터 옵션이 있는지 확인한다."""
+    if not tokens:
+        return False
+    first_base = Path(tokens[0].replace("\\", "/")).name.lower()
+    is_py_launcher = first_base in ("py", "py.exe") or first_base.startswith("python")
+    if not is_py_launcher:
+        return False
+    idx = 1
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "-m" or tok.lower().startswith("-m"):
+            return False
+        if not tok.startswith("-") or tok == "-" or tok == "--":
+            return False
+        if tok.startswith("--"):
+            if tok in _PY_INTERP_VALUE_OPTS and "=" not in tok:
+                idx += 2
+            else:
+                idx += 1
+            continue
+        if first_base in ("py", "py.exe") and len(tok) >= 2 and tok[1].isdigit():
+            idx += 1
+            continue
+        if "=" in tok:
+            idx += 1
+            continue
+        if tok in _PY_INTERP_VALUE_OPTS:
+            idx += 2
+            continue
+        for ch in tok[1:]:
+            if ch in ("W", "X"):
+                break
+            if ch in ("I", "E"):
+                return True
+        idx += 1
+    return False
+
+
+def prepare_command_env(cmd: list[str], env: dict[str, str]) -> dict[str, str]:
+    """opt-in pytest 실행에 HARNESS_TEST_PRIORITY_FILE 이 유효한 파일로 주어지면 우선순위 플러그인을 주입한다 (WO-H291).
+
+    - 기본 판정 게이트 경로는 HARNESS_TEST_PRIORITY_FILE 을 설정하지 않으므로 이 경로를 타지 않는다.
+    - 플러그인 전용 디렉터리(adapters/python/pytest_plugins)만 PYTHONPATH 끝에 추가(append)해 사용자 모듈을 가리지 않는다.
+    - python -I / -E 등 PYTHONPATH 가 무시되는 격리 실행이나 플러그인 파일 부재 시 주입을 건너뛴다(fail-open).
+    """
+    out = dict(env) if isinstance(env, dict) else {}
+    if not _is_pytest_command(cmd):
+        return out
+    tokens = [str(x) for x in cmd]
+    if _has_python_isolated_flag(tokens):
+        return out
+    plan_file = str(out.get("HARNESS_TEST_PRIORITY_FILE") or "").strip()
+    if not plan_file:
+        return out
+    try:
+        if not Path(plan_file).is_file():
+            return out
+        if not (PRIORITY_PLUGIN_DIR / "pytest_priority_plugin.py").is_file():
+            return out
+    except OSError:
+        return out
+
+    plugin_dir = str(PRIORITY_PLUGIN_DIR)
+    prev_pp = out.get("PYTHONPATH", "")
+    pp_parts = [p for p in prev_pp.split(os.pathsep) if p]
+    if plugin_dir not in pp_parts:
+        pp_parts.append(plugin_dir)
+    out["PYTHONPATH"] = os.pathsep.join(pp_parts)
+
+    prev_pl = out.get("PYTEST_PLUGINS", "")
+    pl_parts = [p.strip() for p in prev_pl.split(",") if p.strip()]
+    if "pytest_priority_plugin" not in pl_parts:
+        pl_parts.append("pytest_priority_plugin")
+    out["PYTEST_PLUGINS"] = ",".join(pl_parts)
+    return out
+
+
+def run_priority_pytest(
+    pytest_args: list[str] | None = None,
+    *,
+    plan_file: str | Path,
+    cwd: str | Path | None = None,
+    env: dict[str, str] | None = None,
+    maxfail: int | None = 1,
+) -> subprocess.CompletedProcess[str]:
+    """명시적 opt-in 빠른 실패(fast-fail) 우선순위 순서로 pytest 를 실행한다 (기본 판정 게이트 미사용)."""
+    args = [str(a) for a in pytest_args] if pytest_args else []
+    has_fail_opt = any(
+        a in ("-x", "--exitfirst") or a == "--maxfail" or a.startswith("--maxfail=")
+        for a in args
+    )
+    if maxfail is not None and maxfail > 0 and not has_fail_opt:
+        if maxfail == 1:
+            args = ["-x", *args]
+        else:
+            args = [f"--maxfail={maxfail}", *args]
+    cmd = resolve_command(["python", "-m", "pytest", *args])
+    base_env = dict(os.environ if env is None else env)
+    base_env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+    base_env.setdefault("PYTHONUTF8", "1")
+    base_env["HARNESS_TEST_PRIORITY_FILE"] = str(Path(plan_file))
+    run_env = prepare_command_env(cmd, base_env)
+    work_dir = Path(cwd) if cwd is not None else ROOT
+    return subprocess.run(
+        cmd,
+        cwd=work_dir,
+        env=run_env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+
+
+def run_priority_tests(
+    test_args: list[str] | None = None,
+    *,
+    plan_file: str | Path,
+    cwd: str | Path | None = None,
+    env: dict[str, str] | None = None,
+    maxfail: int | None = 1,
+) -> subprocess.CompletedProcess[str]:
+    """Core 언어 중립 호출용 opt-in 우선순위 테스트 실행기 래퍼."""
+    return run_priority_pytest(
+        test_args,
+        plan_file=plan_file,
+        cwd=cwd,
+        env=env,
+        maxfail=maxfail,
+    )
 
 
 def import_graph(src_root: Path) -> list[dict]:
@@ -2899,8 +3045,14 @@ def _retrieve_wsl_ext4_artifacts(
     include_per_test_raw: bool = False,
     include_fk_raw: bool = True,
     replace_meta: bool = True,
+    include_meta: bool = True,
+    include_stats: bool = True,
 ) -> tuple[bool, str | None]:
-    """필수 결과 산출물(stats · first_killer_raw · **/*.meta · optional stats_file/per_test_raw)만 원래 작업 폴더로 회수한다."""
+    """필수 결과 산출물(stats · first_killer_raw · **/*.meta · optional stats_file/per_test_raw)만 원래 작업 폴더로 회수한다.
+
+    include_meta=False 면 .meta 삭제와 복사를 모두 건너뛰며,
+    include_stats=False 면 mutmut-stats.json / mutmut-cicd-stats.json 복사를 건너뛴다.
+    """
     ext4_workdir = str(staging.get("ext4_workdir") or "")
     if not ext4_workdir.startswith(f"{_WSL_MUTMUT_STAGE_BASE}/"):
         return False, "잘못된 WSL 스테이징 경로"
@@ -2912,10 +3064,12 @@ def _retrieve_wsl_ext4_artifacts(
         norm_stats_rel = safe_sp.relative_to(work_root).as_posix()
 
     dst_wsl = _to_wsl_path(work_root)
-    extra_files = [
-        "mutants/mutmut-stats.json",
-        "mutants/mutmut-cicd-stats.json",
-    ]
+    extra_files: list[str] = []
+    if include_stats:
+        extra_files.extend([
+            "mutants/mutmut-stats.json",
+            "mutants/mutmut-cicd-stats.json",
+        ])
     if include_fk_raw:
         extra_files.append("mutants/first_killer_raw.jsonl")
     if include_per_test_raw:
@@ -2925,8 +3079,9 @@ def _retrieve_wsl_ext4_artifacts(
 
     retrieve_py = (
         "import json, os, shutil, sys\n"
-        "src_root, dst_root, replace_meta_s, extras_json = sys.argv[1:5]\n"
-        "replace_meta = replace_meta_s == '1'\n"
+        "src_root, dst_root, replace_meta_s, include_meta_s, extras_json = sys.argv[1:6]\n"
+        "include_meta = include_meta_s == '1'\n"
+        "replace_meta = replace_meta_s == '1' and include_meta\n"
         "extras = json.loads(extras_json)\n"
         "real_src = os.path.realpath(src_root)\n"
         "real_dst = os.path.realpath(dst_root)\n"
@@ -2964,7 +3119,7 @@ def _retrieve_wsl_ext4_artifacts(
         "    if os.path.isfile(sp):\n"
         "        dp = _check_safe_rel(dst_root, real_dst, rel)\n"
         "        to_copy.append((sp, dp))\n"
-        "if os.path.isdir(src_mut):\n"
+        "if include_meta and os.path.isdir(src_mut):\n"
         "    for cur, dirs, files in os.walk(src_mut, followlinks=False):\n"
         "        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(cur, d))]\n"
         "        for fn in files:\n"
@@ -2985,7 +3140,9 @@ def _retrieve_wsl_ext4_artifacts(
         f"set -euo pipefail; "
         f"{_shell_sq(py_bin)} -c {_shell_sq(retrieve_py)} "
         f"{_shell_sq(ext4_workdir)} {_shell_sq(dst_wsl)} "
-        f"{'1' if replace_meta else '0'} {_shell_sq(json.dumps(extra_files))}"
+        f"{'1' if (replace_meta and include_meta) else '0'} "
+        f"{'1' if include_meta else '0'} "
+        f"{_shell_sq(json.dumps(extra_files))}"
     )
     rc, out = _wsl_run_bash(script, timeout=120)
     if rc != 0:
@@ -3027,18 +3184,32 @@ def run_mutation(gate: dict, run, env: dict[str, str]) -> dict:
     _ACTIVE_WSL_STAGING = None
     if isinstance(gate, dict):
         gate.pop("_wsl_staging", None)
+    staging: dict | None = None
+    fallback_reason = ""
+
+    def _with_fallback(payload: dict) -> dict:
+        if staging is not None:
+            payload["staging"] = "ext4"
+        elif fallback_reason or os.name == "nt":
+            payload["staging"] = "mnt_c"
+        else:
+            payload["staging"] = "native"
+        if fallback_reason:
+            payload["fallback_reason"] = fallback_reason
+        return payload
+
     uses_mutmut = _gate_uses_mutmut(gate)
     if os.name == "nt" and uses_mutmut and _is_unc_path(ROOT):
-        return {
+        return _with_fallback({
             "error": f"네트워크 경로({ROOT})에서는 WSL 변이 검사를 건너뜁니다 — 로컬 드라이브로 옮겨 실행하세요",
             "env_error": True,
-        }
+        })
     inject_cfg = gate.get("inject_tool_config")
     if isinstance(inject_cfg, dict) and inject_cfg:
         try:
             work_root = _prepare_injected_workdir(gate)
         except Exception as e:
-            return {"error": f"격리 변이 실행 폴더 준비 실패: {e}"}
+            return _with_fallback({"error": f"격리 변이 실행 폴더 준비 실패: {e}"})
         _ACTIVE_MUTATION_WORKDIR = work_root
         gate["_mutation_workdir"] = str(work_root)
     else:
@@ -3047,10 +3218,10 @@ def run_mutation(gate: dict, run, env: dict[str, str]) -> dict:
             gate.pop("_mutation_workdir", None)
 
     if os.name == "nt" and uses_mutmut and _is_unc_path(work_root):
-        return {
+        return _with_fallback({
             "error": f"네트워크 경로({work_root})에서는 WSL 변이 검사를 건너뜁니다 — 로컬 드라이브로 옮겨 실행하세요",
             "env_error": True,
-        }
+        })
     stats_file_rel = str(gate.get("stats_file") or "")
     focus_list = gate.get("per_test_focus_new_tests")
     has_focus = isinstance(focus_list, list) and bool(focus_list) and not gate.get("per_test_explicit")
@@ -3060,6 +3231,7 @@ def run_mutation(gate: dict, run, env: dict[str, str]) -> dict:
     if uses_mutmut and has_focus:
         has_old_tests, old_files, new_only_files = _classify_focus_test_files(work_root, gate, focus_list)
     order_enabled = bool(uses_mutmut and has_focus and has_old_tests)
+    focus_active = bool(uses_mutmut and has_focus)
 
     inc_src_cfg_key: str | None = None
     inc_key_meta: dict | None = None
@@ -3121,8 +3293,6 @@ def run_mutation(gate: dict, run, env: dict[str, str]) -> dict:
                                 else ("재사용 가능한 변이 없음" if inc_used else "캐시 복원 불가")
                             )
 
-    staging: dict | None = None
-    fallback_reason = ""
     if _should_use_wsl_ext4_staging(gate):
         ext4_venv, env_hash, venv_err = _ensure_wsl_ext4_venv(ROOT, env=env)
         if venv_err or not ext4_venv:
@@ -3140,11 +3310,6 @@ def run_mutation(gate: dict, run, env: dict[str, str]) -> dict:
                 st_info["ext4_venv"] = ext4_venv
                 st_info["env_hash"] = env_hash
                 staging = st_info
-
-    def _with_fallback(payload: dict) -> dict:
-        if fallback_reason:
-            payload["fallback_reason"] = fallback_reason
-        return payload
 
     defer_cleanup = bool(isinstance(gate, dict) and gate.get("_defer_staging_cleanup"))
     if staging is not None:
@@ -3265,6 +3430,37 @@ def run_mutation(gate: dict, run, env: dict[str, str]) -> dict:
             suspicious = sum(suspicious_modules.values())
         counts["suspicious"] = suspicious
 
+        timeout_v = counts.get("timeout", 0)
+        timeout_mutants: list[str] | None = None
+        timeout_mutants_total: int | None = None
+        if type(timeout_v) is int and timeout_v > 0:
+            timeout_mids = _parse_timeout_mutant_ids(out)
+            if len(timeout_mids) < timeout_v and out2:
+                extra_mids = _parse_timeout_mutant_ids(out2)
+                if extra_mids:
+                    timeout_mids = sorted(set(timeout_mids) | set(extra_mids))
+            if len(timeout_mids) < timeout_v and uses_mutmut:
+                res_runner = (
+                    gate.get("_run_full")
+                    if isinstance(gate, dict) and callable(gate.get("_run_full"))
+                    else run
+                )
+                res_cmd = _build_mutmut_subcmd(gate, ["results"])
+                try:
+                    rc_res, out_res = _invoke_run(
+                        res_runner,
+                        _wrap_mutation_cmd(res_cmd, env, work_root),
+                        work_root,
+                    )
+                    if rc_res == 0 and isinstance(out_res, str) and out_res:
+                        parsed_res = _parse_timeout_mutant_ids(out_res)
+                        if parsed_res:
+                            timeout_mids = sorted(set(timeout_mids) | set(parsed_res))
+                except Exception:  # noqa: BLE001
+                    pass
+            timeout_mutants = timeout_mids[:_TIMEOUT_MUTANT_LIMIT]
+            timeout_mutants_total = len(timeout_mids)
+
         new_fk = _load_fk_jsonl(fk_raw_path) if uses_mutmut else {}
         fk_raw_path.unlink(missing_ok=True)
         merged_fk = {**kept_fk, **new_fk}
@@ -3285,7 +3481,10 @@ def run_mutation(gate: dict, run, env: dict[str, str]) -> dict:
                 slice_key=inc_slice_key,
             )
 
-        res: dict = {"counts": counts}
+        res: dict = {"counts": counts, "focus_active": focus_active}
+        if timeout_mutants is not None:
+            res["timeout_mutants"] = timeout_mutants
+            res["timeout_mutants_total"] = timeout_mutants_total
         if uses_mutmut and fk_merged_path.is_file():
             res["first_killer_file"] = str(fk_merged_path)
         if inc_used:
@@ -3307,6 +3506,15 @@ def run_mutation(gate: dict, run, env: dict[str, str]) -> dict:
 
 _TIMEOUT_EXIT_CODES = frozenset({36, -24, 24, 152, 255})
 _KILLED_EXIT_CODES = frozenset({1, 3, -11, -9, 37})
+_TIMEOUT_MUTANT_LIMIT = 50
+
+
+def _parse_timeout_mutant_ids(text: str) -> list[str]:
+    return sorted({
+        line.strip().rsplit(":", 1)[0].strip()
+        for line in (text or "").splitlines()
+        if line.strip().endswith(": timeout") and line.strip().rsplit(":", 1)[0].strip()
+    })
 
 
 def _read_mutant_exit_codes(mutants_dir: Path, target_ids: set[str]) -> dict[str, int | None]:
@@ -3388,17 +3596,16 @@ def recheck_timeout_mutants(gate: dict, run, env: dict[str, str]) -> dict | None
         return {"error": f"변이 목록 명령을 실행하지 못함 (exit 127)\n{_tail(out_list)}"}
     if rc_list != 0:
         return {"error": f"변이 목록 명령 실패 (exit {rc_list})\n{_tail(out_list)}"}
-    timeout_mids = sorted({
-        line.strip().rsplit(":", 1)[0].strip()
-        for line in (out_list or "").splitlines()
-        if line.strip().endswith(": timeout") and line.strip().rsplit(":", 1)[0].strip()
-    })
+    timeout_mids = _parse_timeout_mutant_ids(out_list)
     if not timeout_mids:
         return {"error": "시간 초과 변이 목록을 mutmut results 에서 찾지 못함 — 단독 재확인 불가"}
+    elapsed_by_mid: dict[str, float] = {}
     for mid in timeout_mids:
         submit_mid = mid.replace("__init__.", "")
         cmd = _build_single_mutant_run_cmd(gate, submit_mid)
+        t_start = time.monotonic()
         code, out = _invoke_run(run, _wrap_mutation_cmd(cmd, env, work_root), work_root)
+        elapsed_by_mid[mid] = round(max(0.0, time.monotonic() - t_start), 3)
         if _is_wsl_vm_infra_error(code, out):
             return {"error": f"환경 오류(WSL VM 기동 실패, exit {code})\n{_tail(out)}", "env_error": True}
         if code == 127:
@@ -3438,16 +3645,28 @@ def recheck_timeout_mutants(gate: dict, run, env: dict[str, str]) -> dict | None
     still_timeout = 0
     became_survived = 0
     became_killed = 0
+    items: list[dict] = []
     for mid in timeout_mids:
         rc = updated.get(mid)
         if rc is None:
             rc = updated.get(mid.replace("__init__.", ""))
         if rc in _TIMEOUT_EXIT_CODES:
             still_timeout += 1
+            outcome = "still_timeout"
         elif rc == 0:
             became_survived += 1
+            outcome = "became_survived"
         elif rc in _KILLED_EXIT_CODES:
             became_killed += 1
+            outcome = "became_killed"
+        else:
+            outcome = "other"
+        if len(items) < _TIMEOUT_MUTANT_LIMIT:
+            items.append({
+                "id": mid,
+                "outcome": outcome,
+                "seconds": elapsed_by_mid.get(mid, 0.0),
+            })
     s = json.loads(stats_path.read_text(encoding="utf-8"))
     counts = {k: s.get(k, 0) for k in ("total", "killed", "timeout", "survived", "no_tests")}
     suspicious = s.get("suspicious", 0)
@@ -3461,6 +3680,7 @@ def recheck_timeout_mutants(gate: dict, run, env: dict[str, str]) -> dict | None
         "still_timeout": still_timeout,
         "became_survived": became_survived,
         "became_killed": became_killed,
+        "items": items,
     }
     if type(suspicious) is int and suspicious > 0:
         res["suspicious_detail"] = {"modules": suspicious_modules, "output": ""}
@@ -3712,6 +3932,433 @@ def _collect_survived_mutants_wsl(staging: dict) -> list[dict] | None:
         return None
 
 
+def _unmeasured_cost_diag(reason: str, label: str = "") -> dict:
+    safe_reason = str(reason).encode("utf-8", errors="replace").decode("utf-8")
+    shown = (str(label) if label else safe_reason).encode("utf-8", errors="replace").decode("utf-8")
+    return {
+        "schema": 1,
+        "status": "unmeasured",
+        "reason": safe_reason,
+        "summary_line": f"비용 진단: 미측정 ({shown})",
+    }
+
+
+def collect_mutation_cost_diagnostics(
+    gate: dict,
+    *,
+    focus_active: bool = False,
+    incremental: dict | None = None,
+    recheck_applied: bool = False,
+    timeout_before_recheck: int | None = None,
+    timeout_after_recheck: int | None = None,
+    top_n: int = 5,
+) -> dict:
+    """mutants/**/*.meta · mutmut-stats.json · first_killer.jsonl 에서 G6 비차단 비용 진단을 수집한다 (WO-H313)."""
+    try:
+        work_root = (
+            Path(gate["_mutation_workdir"])
+            if isinstance(gate, dict) and gate.get("_mutation_workdir")
+            else (_ACTIVE_MUTATION_WORKDIR or ROOT)
+        )
+        isolated = bool(isinstance(gate, dict) and gate.get("_mutation_workdir"))
+        mutants_dir = work_root / "mutants"
+        limit = max(0, top_n) if type(top_n) is int else 5
+        if not mutants_dir.is_dir():
+            return _unmeasured_cost_diag("mutants 디렉터리 없음", "mutants 없음")
+        meta_files = sorted(mutants_dir.rglob("*.meta"))
+        if not meta_files:
+            return _unmeasured_cost_diag("*.meta 파일 없음", ".meta 없음")
+
+        reused_mutants = (
+            incremental.get("reused")
+            if isinstance(incremental, dict) and type(incremental.get("reused")) is int
+            else None
+        )
+        includes_reused_cache = bool(isinstance(reused_mutants, int) and reused_mutants > 0)
+        time_basis = (
+            "final_meta_worker_elapsed_seconds_including_cache"
+            if includes_reused_cache
+            else "worker_elapsed_seconds"
+        )
+        recheck_flag = bool(recheck_applied)
+        tb_recheck = timeout_before_recheck if type(timeout_before_recheck) is int else None
+        ta_recheck = timeout_after_recheck if type(timeout_after_recheck) is int else None
+
+        notes: list[str] = []
+        status = "ok"
+        if includes_reused_cache:
+            notes.append(f"증분 캐시 재사용 변이 {reused_mutants}개가 최종 .meta 워커 경과 시간에 포함됨")
+        if not isolated:
+            status = "partial"
+            notes.append("비격리 실행으로 이전 .meta 가 섞여 있을 수 있음")
+        if recheck_flag:
+            notes.append("시간 초과 단독 재확인 이후 최종 .meta 기준이며 재확인 소요 시간(items.seconds)은 합산하지 않음")
+
+        fk_map: dict[str, dict] = {}
+        fk_candidates: list[Path] = []
+        if isinstance(gate, dict) and isinstance(gate.get("_first_killer_file"), str) and gate["_first_killer_file"].strip():
+            fk_candidates.append(Path(gate["_first_killer_file"].strip()))
+        fk_candidates.append(mutants_dir / "first_killer.jsonl")
+        for cand in fk_candidates:
+            if cand.is_file():
+                fk_map = _load_fk_jsonl(cand)
+                break
+
+        valid_meta_count = 0
+        corrupt_meta_count = 0
+        mutants_total = 0
+        missing_duration_count = 0
+        corrupt_exit_count = 0
+        killed_old = 0
+        killed_new = 0
+        killed_unknown = 0
+        survived = 0
+        timeout = 0
+        no_tests = 0
+        suspicious = 0
+        not_checked = 0
+        skipped = 0
+        type_check = 0
+        interrupted = 0
+        total_elapsed_s = 0.0
+        file_agg: dict[str, dict] = {}
+        func_agg: dict[str, dict] = {}
+        mangled_to_mutants: dict[str, set[str]] = {}
+
+        for mf in meta_files:
+            try:
+                mdoc = json.loads(mf.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                corrupt_meta_count += 1
+                continue
+            if not isinstance(mdoc, dict):
+                corrupt_meta_count += 1
+                continue
+            exits = mdoc.get("exit_code_by_key")
+            if not isinstance(exits, dict):
+                corrupt_meta_count += 1
+                continue
+            valid_meta_count += 1
+            if "durations_by_key" not in mdoc:
+                durations = {}
+            elif not isinstance(mdoc["durations_by_key"], dict):
+                durations = {}
+                status = "partial"
+                notes.append(f"손상된 durations_by_key ({mf.relative_to(mutants_dir).as_posix()})")
+            else:
+                durations = mdoc["durations_by_key"]
+            rel_file = mf.relative_to(mutants_dir).as_posix().removesuffix(".meta")
+
+            for raw_key, code in exits.items():
+                key = str(raw_key)
+                mutants_total += 1
+                canon_key = key.replace("__init__.", "")
+                fn_key = canon_key.partition("__mutmut_")[0]
+                raw_fn_key = key.partition("__mutmut_")[0]
+                mangled_to_mutants.setdefault(fn_key, set()).add(key)
+                mangled_to_mutants.setdefault(raw_fn_key, set()).add(key)
+
+                dur = 0.0
+                is_survived = False
+                if code is None:
+                    not_checked += 1
+                elif type(code) is not int:
+                    corrupt_exit_count += 1
+                    status = "partial"
+                    continue
+                else:
+                    raw_d = durations.get(raw_key) if raw_key in durations else durations.get(key)
+                    if (
+                        isinstance(raw_d, (int, float))
+                        and not isinstance(raw_d, bool)
+                        and math.isfinite(float(raw_d))
+                        and float(raw_d) >= 0.0
+                    ):
+                        dur = float(raw_d)
+                    else:
+                        missing_duration_count += 1
+
+                    if code == 0:
+                        survived += 1
+                        is_survived = True
+                    elif code in (5, 33):
+                        no_tests += 1
+                    elif code == 34:
+                        skipped += 1
+                    elif code == 37:
+                        type_check += 1
+                    elif code == 2:
+                        interrupted += 1
+                    elif code in _TIMEOUT_EXIT_CODES:
+                        timeout += 1
+                    elif code in (1, 3, -11, -9):
+                        if focus_active is True:
+                            _fk_k, fk_rec = _lookup_fk(fk_map, key)
+                            if isinstance(fk_rec, dict) and type(fk_rec.get("is_new")) is bool:
+                                if (
+                                    str(fk_rec.get("when") or "call") == "collect"
+                                    and "::" not in str(fk_rec.get("nodeid") or "")
+                                ):
+                                    killed_unknown += 1
+                                elif fk_rec["is_new"] is True:
+                                    killed_new += 1
+                                else:
+                                    killed_old += 1
+                            else:
+                                killed_unknown += 1
+                        else:
+                            killed_unknown += 1
+                    else:
+                        suspicious += 1
+
+                total_elapsed_s += dur
+                frec = file_agg.setdefault(rel_file, {"mutants": 0, "worker_elapsed_s": 0.0, "survived": 0})
+                frec["mutants"] += 1
+                frec["worker_elapsed_s"] += dur
+                if is_survived:
+                    frec["survived"] += 1
+                fnrec = func_agg.setdefault(fn_key, {"mutants": 0, "worker_elapsed_s": 0.0, "survived": 0})
+                fnrec["mutants"] += 1
+                fnrec["worker_elapsed_s"] += dur
+                if is_survived:
+                    fnrec["survived"] += 1
+
+        if valid_meta_count == 0:
+            return _unmeasured_cost_diag("유효한 *.meta 파일 없음", ".meta 오류")
+
+        if corrupt_meta_count > 0:
+            status = "partial"
+            notes.append(f"손상된 .meta 파일 {corrupt_meta_count}건 건너뜀")
+        if corrupt_exit_count > 0:
+            notes.append(f"비정수 exit code {corrupt_exit_count}건 건너뜀")
+        if missing_duration_count > 0:
+            status = "partial"
+            notes.append(f"누락·비정상 경과 시간 {missing_duration_count}건(0초 처리)")
+
+        top_files = [
+            {
+                "file": f,
+                "mutants": v["mutants"],
+                "worker_elapsed_s": round(v["worker_elapsed_s"], 3),
+                "survived": v["survived"],
+            }
+            for f, v in sorted(
+                file_agg.items(),
+                key=lambda kv: (-kv[1]["worker_elapsed_s"], -kv[1]["mutants"], kv[0]),
+            )[:limit]
+        ]
+        top_functions = [
+            {
+                "function": fn,
+                "mutants": v["mutants"],
+                "worker_elapsed_s": round(v["worker_elapsed_s"], 3),
+                "survived": v["survived"],
+            }
+            for fn, v in sorted(
+                func_agg.items(),
+                key=lambda kv: (-kv[1]["worker_elapsed_s"], -kv[1]["mutants"], kv[0]),
+            )[:limit]
+        ]
+
+        stats_status = "ok"
+        top_tests_by_baseline: list[dict] = []
+        top_tests_by_assoc: list[dict] = []
+        stats_path = mutants_dir / "mutmut-stats.json"
+        try:
+            if not stats_path.is_file():
+                raise FileNotFoundError("mutmut-stats.json 없음")
+            sdoc = json.loads(stats_path.read_text(encoding="utf-8"))
+            if not isinstance(sdoc, dict):
+                raise ValueError("mutmut-stats.json 이 객체가 아님")
+            has_dur_key = "duration_by_test" in sdoc
+            has_assoc_key = "tests_by_mangled_function_name" in sdoc
+            dur_by_test = sdoc.get("duration_by_test")
+            tests_by_fn = sdoc.get("tests_by_mangled_function_name")
+            has_dur = has_dur_key and isinstance(dur_by_test, dict)
+            has_assoc = has_assoc_key and isinstance(tests_by_fn, dict)
+            if (has_dur_key and not has_dur) or (has_assoc_key and not has_assoc):
+                raise ValueError("mutmut-stats.json 필수 항목 타입 오류")
+            if not has_dur and not has_assoc:
+                raise ValueError("필수 통계 키 없음")
+
+            valid_durs: dict[str, float] = {}
+            if has_dur:
+                for t_name, raw_t_dur in dur_by_test.items():
+                    if not isinstance(t_name, str) or not t_name.strip():
+                        continue
+                    if (
+                        isinstance(raw_t_dur, (int, float))
+                        and not isinstance(raw_t_dur, bool)
+                        and math.isfinite(float(raw_t_dur))
+                        and float(raw_t_dur) >= 0.0
+                    ):
+                        valid_durs[t_name] = float(raw_t_dur)
+
+            test_to_mutants: dict[str, set[str]] = {}
+            if has_assoc:
+                for m_fn, t_list in tests_by_fn.items():
+                    if not isinstance(t_list, list):
+                        continue
+                    m_fn_s = str(m_fn)
+                    matched_muts = set(mangled_to_mutants.get(m_fn_s, ()))
+                    m_fn_norm = m_fn_s.replace("__init__.", "")
+                    if m_fn_norm != m_fn_s:
+                        matched_muts.update(mangled_to_mutants.get(m_fn_norm, ()))
+                    seen_tests_in_fn: set[str] = set()
+                    for t_nid in t_list:
+                        if not isinstance(t_nid, str) or not t_nid.strip():
+                            continue
+                        if t_nid in seen_tests_in_fn:
+                            continue
+                        seen_tests_in_fn.add(t_nid)
+                        if matched_muts:
+                            test_to_mutants.setdefault(t_nid, set()).update(matched_muts)
+
+            if has_dur and has_assoc:
+                baseline_rows = [
+                    {
+                        "test": t_nid,
+                        "baseline_s": round(b_s, 3),
+                        "associated_mutants": len(test_to_mutants.get(t_nid, ())),
+                        "_raw_b": b_s,
+                    }
+                    for t_nid, b_s in valid_durs.items()
+                ]
+                top_tests_by_baseline = [
+                    {k: r[k] for k in ("test", "baseline_s", "associated_mutants")}
+                    for r in sorted(
+                        baseline_rows,
+                        key=lambda r: (-r["_raw_b"], -r["associated_mutants"], r["test"]),
+                    )[:limit]
+                ]
+                assoc_union = set(valid_durs.keys()) | set(test_to_mutants.keys())
+                assoc_rows = [
+                    {
+                        "test": t_nid,
+                        "baseline_s": round(valid_durs[t_nid], 3) if t_nid in valid_durs else None,
+                        "associated_mutants": len(test_to_mutants.get(t_nid, ())),
+                        "_raw_b": valid_durs[t_nid] if t_nid in valid_durs else -1.0,
+                    }
+                    for t_nid in assoc_union
+                ]
+                top_tests_by_assoc = [
+                    {k: r[k] for k in ("test", "baseline_s", "associated_mutants")}
+                    for r in sorted(
+                        assoc_rows,
+                        key=lambda r: (-r["associated_mutants"], -r["_raw_b"], r["test"]),
+                    )[:limit]
+                ]
+            elif has_dur and not has_assoc:
+                stats_status = "partial"
+                status = "partial"
+                notes.append("mutmut-stats.json 에 tests_by_mangled_function_name 누락(연관 변이 미측정)")
+                baseline_rows = [
+                    {
+                        "test": t_nid,
+                        "baseline_s": round(b_s, 3),
+                        "associated_mutants": None,
+                        "_raw_b": b_s,
+                    }
+                    for t_nid, b_s in valid_durs.items()
+                ]
+                top_tests_by_baseline = [
+                    {k: r[k] for k in ("test", "baseline_s", "associated_mutants")}
+                    for r in sorted(
+                        baseline_rows,
+                        key=lambda r: (-r["_raw_b"], r["test"]),
+                    )[:limit]
+                ]
+                top_tests_by_assoc = []
+            else:
+                stats_status = "partial"
+                status = "partial"
+                notes.append("mutmut-stats.json 에 duration_by_test 누락(기준 시간 미측정)")
+                top_tests_by_baseline = []
+                top_tests_by_assoc = [
+                    {
+                        "test": t_nid,
+                        "baseline_s": None,
+                        "associated_mutants": len(muts),
+                    }
+                    for t_nid, muts in sorted(
+                        test_to_mutants.items(),
+                        key=lambda kv: (-len(kv[1]), kv[0]),
+                    )[:limit]
+                ]
+        except Exception as exc:
+            stats_status = "unmeasured"
+            status = "partial"
+            top_tests_by_baseline = []
+            top_tests_by_assoc = []
+            notes.append(f"mutmut-stats.json 미측정 ({type(exc).__name__})")
+
+        tags: list[str] = []
+        if status == "partial":
+            tags.append("부분")
+        if not isolated:
+            tags.append("비격리")
+        basis_label = "워커 경과·캐시 포함" if includes_reused_cache else "워커 경과"
+        tag_str = f"·{'·'.join(tags)}" if tags else ""
+        prefix = f"비용 진단({basis_label}{tag_str}, 판정 미사용):"
+        parts = [
+            f"변이 {mutants_total}개",
+            f"합계 {round(total_elapsed_s, 3):.3f}s",
+        ]
+        if focus_active is True:
+            parts.append(f"검출(기존 {killed_old}/신규 {killed_new}/불명 {killed_unknown})")
+        else:
+            parts.append(f"검출 {killed_old + killed_new + killed_unknown}")
+        parts.append(f"생존 {survived}")
+        parts.append(f"시간초과 {timeout}")
+        if top_files:
+            parts.append(f"최장 파일 {top_files[0]['file']}({top_files[0]['worker_elapsed_s']:.3f}s)")
+        summary_line = f"{prefix} " + " · ".join(parts)
+
+        payload = {
+            "schema": 1,
+            "status": status,
+            "isolated": isolated,
+            "reused_mutants": reused_mutants,
+            "includes_reused_cache": includes_reused_cache,
+            "recheck_applied": recheck_flag,
+            "timeout_before_recheck": tb_recheck,
+            "timeout_after_recheck": ta_recheck,
+            "time_basis": time_basis,
+            "meta_files": valid_meta_count,
+            "mutants_total": mutants_total,
+            "worker_elapsed_total_s": round(total_elapsed_s, 3),
+            "missing_duration_count": missing_duration_count,
+            "corrupt_exit_count": corrupt_exit_count,
+            "stats_status": stats_status,
+            "outcomes": {
+                "focus_active": bool(focus_active is True),
+                "killed_old": killed_old,
+                "killed_new": killed_new,
+                "killed_unknown": killed_unknown,
+                "survived": survived,
+                "timeout": timeout,
+                "no_tests": no_tests,
+                "suspicious": suspicious,
+                "other": {
+                    "not_checked": not_checked,
+                    "skipped": skipped,
+                    "type_check": type_check,
+                    "interrupted": interrupted,
+                },
+            },
+            "top_files": top_files,
+            "top_functions": top_functions,
+            "top_tests_by_baseline": top_tests_by_baseline,
+            "top_tests_by_assoc": top_tests_by_assoc,
+            "notes": notes,
+            "summary_line": summary_line,
+        }
+        json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        return payload
+    except Exception as exc:
+        return _unmeasured_cost_diag(f"{type(exc).__name__}: {exc}", type(exc).__name__)
+
+
 def collect_survived_mutants(gate: dict) -> list[dict]:
     """mutants/**/*.meta 와 변이된 .py 에서 생존 변이 정규화 메타 목록을 추출한다 (WO-H227 HW-42)."""
     work_root = (
@@ -3938,6 +4585,8 @@ def run_per_test_mutation(gate: dict, run, env: dict[str, str]) -> dict:
                 include_per_test_raw=True,
                 include_fk_raw=False,
                 replace_meta=False,
+                include_meta=False,
+                include_stats=False,
             )
             if not ok_ret:
                 return {"error": f"테스트별 변이 산출물 회수 실패: {ret_err}"}

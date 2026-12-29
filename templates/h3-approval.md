@@ -95,7 +95,7 @@
 4. 바뀐 테스트와 명세 확인: `git show <이 자료 커밋> -- <테스트 파일 경로> <명세 파일 경로>`
 5. (lead) 사람의 승인 답을 받은 직후 `wait-end H3 --decisions <N>`
 6. (lead) 잠금: `python harness/check_protected_paths.py --write-lock --wo <WO>` (**테스트와 명세가 바뀌었을 때**: `locked = ["tests/**", "specs/**"]`)
-7. 지시서를 확정해 커밋하고 기준 태그: `git tag -a <기준 태그> -m "<테스트 · 명세 잠금 + 지시서 확정>"` (기본 형식 `{compact}-base`, 예: `wo01-base`)
+7. `<잠금 대상 파일(구현자 배정 시 지시서 포함)>`을 확정해 커밋하고 기준 태그: `git tag -a <기준 태그> -m "<테스트 · 명세 잠금 + 지시서 확정>"` (기본 형식 `{compact}-base`, 예: `wo01-base`)
 
 ## 7. 재승인 기록 (테스트를 다시 고쳤을 때)
 

@@ -2,7 +2,7 @@
 
 코딩 에이전트가 스스로 "다 됐다"고 말하는 대신, 잠긴 테스트와 세션 밖 자동 검사(게이트), 역할별 세션 분리로 코드 품질을 판정하는 하네스입니다.
 
-현재 버전: `core-v0.7` · 라이선스: [MIT](LICENSE) · [English](README.en.md) · [변경 기록](CHANGELOG.md)
+현재 버전: `core-v0.8` · 라이선스: [MIT](LICENSE) · [English](README.en.md) · [변경 기록](CHANGELOG.md)
 
 [![로봇이 로프를 걸며 절벽을 오르는 영상 미리보기. 사람이 할 일을 정하고, 테스트를 잠그고, 검사와 검토를 거쳐 사람이 병합한다](assets/preview.webp)](assets/film.mp4)
 
@@ -114,7 +114,7 @@ python adapters/python/setup_env.py
 
 ### 이미 쓰고 있다면
 
-- `core-v0.6` 이전에 만든 프로젝트에는 `cli.py`가 없습니다. 처음 한 번은 `python harness/upgrade.py --remote upstream --ref core-v0.7 --dry-run`으로 바뀔 내용을 먼저 확인한 뒤, `--dry-run`을 빼고 실행해 적용합니다.
+- `core-v0.6` 이전에 만든 프로젝트에는 `cli.py`가 없습니다. 처음 한 번은 `python harness/upgrade.py --remote upstream --ref core-v0.8 --dry-run`으로 바뀔 내용을 먼저 확인한 뒤, `--dry-run`을 빼고 실행해 적용합니다.
 - 그 뒤로는 `python harness/cli.py upgrade`가 바뀔 내용을 먼저 보여 주고, `--apply`를 붙였을 때만 적용합니다.
 
 자세한 내용은 [하네스 동기화 안내](docs/harness-sync.md)에 있습니다.
@@ -153,6 +153,10 @@ python adapters/python/setup_env.py
 </details>
 
 ## 5. 한계와 하지 않는 약속
+
+> [!NOTE]
+> **현황판 토큰 한도 조회 기본값**
+> `python harness/cli.py board` 는 기본으로 자격 증명 읽기나 외부 네트워크 호출을 하지 않으며, 이 PC에 있는 Codex · Claude · AGY 의 로컬 기록에서 토큰 수(및 세션 제목·질문)만 읽습니다. Claude/Gemini(AGY) 실시간 한도 조회는 `--live-quota` 또는 `HARNESS_BOARD_QUOTA_LIVE=1` 로 켤 수 있고(이미 켜진 현황판에는 적용되지 않으므로 끄고 다시 실행), `HARNESS_BOARD_QUOTA_DISABLE=1` 로 한도 조회 전체를 끌 수 있습니다. 자세한 내용은 [보안 안내](SECURITY.md)를 참고하세요.
 
 > [!WARNING]
 > **범용 보안 제품이 아닙니다**

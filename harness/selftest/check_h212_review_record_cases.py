@@ -278,60 +278,87 @@ def mark(proj: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run([PY, "-B", "harness/mark.py", *args], cwd=proj, capture_output=True, text=True, encoding="utf-8")
 
 
-def depth_rows(proj: Path) -> tuple[int, list[dict[str, str]], str]:
-    r = subprocess.run([PY, "-B", "harness/kpi.py"], cwd=proj, capture_output=True, text=True, encoding="utf-8")
-    f = proj / "reports" / "kpi.md"
-    if r.returncode != 0 or not f.exists():
-        return r.returncode, [], r.stderr[-300:]
-    text = f.read_text(encoding="utf-8")
-    title = "## 검토 깊이 (기록분)"
-    if title not in text:
-        return r.returncode, [], "제목 없음"
-    sec = text.split(title, 1)[1].split("\n## ", 1)[0]
-    lines = [l for l in sec.splitlines() if l.startswith("|")]
-    if len(lines) < 2:
-        return r.returncode, [], sec[:200]
-    head = [c.strip() for c in lines[0].strip().strip("|").split("|")]
-    return r.returncode, [dict(zip(head, [c.strip() for c in l.strip().strip("|").split("|")])) for l in lines[2:]], ""
-
-
 def cases_mark(base: Path) -> list[tuple[str, bool, str]]:
+    harness_dir = str(ROOT / "harness")
+    if harness_dir not in sys.path:
+        sys.path.insert(0, harness_dir)
+    from events import LEGACY_REVIEW_ROUTE  # noqa: E402
+    from kpi import review_depth_rows, table  # noqa: E402
+
     rows: list[tuple[str, bool, str]] = []
     proj = make_kpi_repo(base, "mark")
-    r1 = mark(proj, "review", "claude-duet", "--round", "1", "--defects", "0", "--wo", "WO-1",
-              "--tests", "ran", "--route", "duet")
+    r_help = mark(proj, "--help")
+    r1 = mark(proj, "review", "claude-remote", "--round", "1", "--defects", "0", "--wo", "WO-1",
+              "--tests", "ran", "--route", "remote")
+    r1_alias = mark(proj, "review", "claude-remote", "--round", "2", "--defects", "0", "--wo", "WO-1",
+                    "--tests", "ran", "--route", LEGACY_REVIEW_ROUTE)
     r2 = mark(proj, "review", "claude", "--round", "1", "--defects", "1", "--wo", "WO-2",
               "--tests", "refused", "--route", "local_cli")
     r3 = mark(proj, "review", "claude", "--round", "2", "--defects", "0", "--wo", "WO-2")
     evs = [e for e in events(proj) if e.get("kind") == "review_run"]
-    ok = (r1.returncode == 0 and r2.returncode == 0 and len(evs) == 3
-          and evs[0].get("tests_run") == "ran" and evs[0].get("review_route") == "duet"
-          and evs[1].get("tests_run") == "refused" and evs[1].get("review_route") == "local_cli")
-    rows.append(("D01 mark review --tests · --route → review_run 칸 tests_run · review_route",
-                 ok, f"codes={r1.returncode},{r2.returncode} evs={evs}"))
+    ok = (r_help.returncode == 0 and "remote" in (r_help.stdout + r_help.stderr)
+          and LEGACY_REVIEW_ROUTE.lower() not in (r_help.stdout + r_help.stderr).lower()
+          and r1.returncode == 0 and r1_alias.returncode == 0 and r2.returncode == 0 and len(evs) == 4
+          and evs[0].get("tests_run") == "ran" and evs[0].get("review_route") == "remote"
+          and evs[1].get("tests_run") == "ran" and evs[1].get("review_route") == "remote"
+          and evs[2].get("tests_run") == "refused" and evs[2].get("review_route") == "local_cli")
+    rows.append(("D01 mark review --tests · --route (remote 및 구형 별칭 통일) → review_run 칸 tests_run · review_route",
+                 ok, f"codes={r_help.returncode},{r1.returncode},{r1_alias.returncode},{r2.returncode} evs={evs}"))
     rows.append(("D02 두 칸을 비워도 기록은 통과 (칸 없음 또는 null)",
-                 r3.returncode == 0 and len(evs) == 3 and evs[2].get("tests_run") is None
-                 and evs[2].get("review_route") is None and evs[2].get("reviewer") == "claude",
-                 f"code={r3.returncode} ev={evs[2] if len(evs) == 3 else None}"))
+                 r3.returncode == 0 and len(evs) == 4 and evs[3].get("tests_run") is None
+                 and evs[3].get("review_route") is None and evs[3].get("reviewer") == "claude",
+                 f"code={r3.returncode} ev={evs[3] if len(evs) == 4 else None}"))
     before = len(events(proj))
     r = mark(proj, "review", "claude", "--round", "1", "--defects", "0", "--wo", "WO-3", "--tests", "maybe")
     r_b = mark(proj, "review", "claude", "--round", "1", "--defects", "0", "--wo", "WO-3", "--route", "slack")
-    rows.append(("D03 정해진 값 밖(--tests maybe · --route slack) → 종료 2 · 기록 없음",
-                 r.returncode == 2 and r_b.returncode == 2 and len(events(proj)) == before,
-                 f"codes={r.returncode},{r_b.returncode}"))
+    rows.append(("D03 정해진 값 밖(--tests maybe · --route slack) → 종료 2 · 기록 없음 · 도움말 중립어",
+                 r.returncode == 2 and r_b.returncode == 2 and len(events(proj)) == before
+                 and "remote" in (r_b.stdout + r_b.stderr)
+                 and LEGACY_REVIEW_ROUTE.lower() not in (r_b.stdout + r_b.stderr).lower(),
+                 f"codes={r.returncode},{r_b.returncode} out={r_b.stdout!r}"))
     r = mark(proj, "note", "x", "--wo", "WO-3", "--tests", "ran")
-    r_b = mark(proj, "note", "x", "--wo", "WO-3", "--route", "duet")
+    r_b = mark(proj, "note", "x", "--wo", "WO-3", "--route", "remote")
+    r_c = mark(proj, "note", "x", "--wo", "WO-3", "--route", LEGACY_REVIEW_ROUTE)
     rows.append(("D04 review 밖에서 --tests · --route → 종료 2 · 기록 없음",
-                 r.returncode == 2 and r_b.returncode == 2 and len(events(proj)) == before,
-                 f"codes={r.returncode},{r_b.returncode}"))
-    code, table, why = depth_rows(proj)
-    kpi_md = (proj / "reports" / "kpi.md").read_text(encoding="utf-8") if (proj / "reports" / "kpi.md").is_file() else ""
-    want = {("다른 세션", "실행"): "1", ("로컬 CLI", "거부됨"): "1", ("미기록", "미기록"): "1"}
-    got = {(t.get("검토 경로"), t.get("테스트 실행")): t.get("회") for t in table}
-    rows.append(("D05 kpi 보고서 '검토 깊이 (기록분)' 표: 경로 × 테스트 실행 회수 (미기록 포함)",
-                 code == 0 and all(got.get(k) == v for k, v in want.items()) and len(got) == 3
-                 and "원격 Duet" not in kpi_md,
-                 f"code={code} got={got} why={why}"))
+                 r.returncode == 2 and r_b.returncode == 2 and r_c.returncode == 2 and len(events(proj)) == before,
+                 f"codes={r.returncode},{r_b.returncode},{r_c.returncode}"))
+    # 기존 원장에 구형 검토 경로 키가 남아 있어도 rewrite 없이 신구 합산 + 기존 값 단독 인식
+    ledger_path = proj / "reports" / "events.jsonl"
+    legacy_rows = [
+        {"ts": "2026-12-01T00:00:00Z", "kind": "review_run", "reviewer": "claude-remote", "round": 1,
+         "contract_defects": 0, "new_defects": 0, "wo": "WO-0", "tests_run": "ran",
+         "review_route": LEGACY_REVIEW_ROUTE},
+        {"ts": "2026-12-01T00:01:00Z", "kind": "review_run", "reviewer": "claude-remote", "round": 2,
+         "contract_defects": 0, "new_defects": 0, "wo": "WO-0", "tests_run": "not_run",
+         "review_route": LEGACY_REVIEW_ROUTE},
+    ]
+    with ledger_path.open("a", encoding="utf-8", newline="\n") as fh:
+        for rec in legacy_rows:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    ledger_before = ledger_path.read_bytes()
+    got = review_depth_rows(events(proj))
+    current = review_depth_rows(evs + [dict(e, review_route="remote") for e in legacy_rows])
+    # 같은 실행 결과끼리도 외부 검토가 로컬·기타·미기록과 섞이면 안 된다.
+    controls = [dict(legacy_rows[0], review_route=route) for route in ("remote", "local_cli", "other", None)]
+
+    # 횟수만 맞고 분류가 뒤바뀌는 오류를 구별한다. 거부된 한 건만 로컬 검토다.
+    def count(*, route: str = "", outcome: str = "") -> int:
+        return sum(int(row["회"]) for row in got
+                   if route in row["검토 경로"] and outcome in row["테스트 실행"])
+
+    report = subprocess.run([PY, "-B", "harness/kpi.py"], cwd=proj, capture_output=True, text=True, encoding="utf-8")
+    path = proj / "reports" / "kpi.md"
+    kpi_md = path.read_text(encoding="utf-8") if path.is_file() else ""
+    rows.append(("D05 KPI 신구 경로 합산 + 구형 값 단독 인식 + 원장 무변경",
+                 got == current and len(review_depth_rows(controls)) == 4
+                 and len({r["테스트 실행"] for r in got}) == 4
+                 and count(outcome="미실행") == 1
+                 and count(route="로컬") == count(route="로컬", outcome="거부") == 1
+                 and sorted(int(row["회"]) for row in got) == [1, 1, 1, 3]
+                 and report.returncode == 0 and table(got).strip() in kpi_md
+                 and LEGACY_REVIEW_ROUTE.lower() not in kpi_md.lower()
+                 and ledger_path.read_bytes() == ledger_before,
+                 f"code={report.returncode} got={got} current={current} err={report.stderr[-300:]}"))
 
     # HW-45: mark.py review --from-status saves finished_at as review_finished_at while keeping ts as record time
     st_ok = base / "status_fin_ok.json"

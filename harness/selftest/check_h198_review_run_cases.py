@@ -79,6 +79,10 @@ sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 GOOD = "## 결과\n\n지적 없음\n\n판정: PASS\n"  # 계약: 판정 줄은 마지막 줄 (r1 F01)
 
 
+def _env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    return {**os.environ, **(extra or {}), "HARNESS_LIVE_DISABLE": "1"}
+
+
 def run(tmp: Path, agent: str, name: str, env: dict | None = None, cap: int = 60,
         extra: list[str] | None = None, bin_path: str | None = None) -> tuple[int, str, dict, Path]:
     ws = tmp / "ws"
@@ -87,7 +91,7 @@ def run(tmp: Path, agent: str, name: str, env: dict | None = None, cap: int = 60
            "--out", str(out), "--cwd", str(ws), "--model", "fake-model", "--cap-seconds", str(cap),
            "--bin", bin_path or str(tmp / "fake.py"), *(extra or [])]
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
-                       env={**os.environ, **(env or {})}, stdin=None, timeout=120)
+                       env=_env(env), stdin=None, timeout=120)
     st = Path(str(out) + ".status.json")
     try:
         status = json.loads(st.read_text(encoding="utf-8")) if st.exists() else {}
@@ -100,7 +104,8 @@ def plan(tmp: Path, agent: str, name: str) -> tuple[int, dict]:
     out = tmp / f"{name}.md"
     p = subprocess.run([sys.executable, str(TOOL), "--agent", agent, "--prompt-file", str(tmp / "prompt.md"),
                         "--out", str(out), "--cwd", str(tmp / "ws"), "--model", "fake-model", "--cap-seconds", "600",
-                        "--bin", "toolbin", "--print-plan"], capture_output=True, text=True, encoding="utf-8")
+                        "--bin", "toolbin", "--print-plan"], capture_output=True, text=True, encoding="utf-8",
+                       env=_env())
     try:
         return p.returncode, json.loads(p.stdout)
     except json.JSONDecodeError:
@@ -167,7 +172,7 @@ def main() -> int:
             def doc_run(name: str, *extra: str, text: str = GOOD) -> tuple[int, str, dict, str]:
                 o = tmp / f"{name}.md"
                 pr = subprocess.run([*base_cmd, "--out", str(o), *extra], capture_output=True, text=True, encoding="utf-8",
-                                    env={**os.environ, "FAKE_TEXT": text}, stdin=subprocess.DEVNULL, timeout=120)
+                                    env=_env({"FAKE_TEXT": text}), stdin=subprocess.DEVNULL, timeout=120)
                 s_p, p_p = Path(str(o) + ".status.json"), Path(str(o) + ".prompt.md")
                 return (pr.returncode, pr.stdout + pr.stderr, json.loads(s_p.read_text(encoding="utf-8")) if s_p.is_file() else {},
                         p_p.read_text(encoding="utf-8") if p_p.is_file() else "")
@@ -246,7 +251,7 @@ def main() -> int:
             p = subprocess.run([sys.executable, str(TOOL), "--agent", "agy", "--prompt-file", str(tmp / "prompt.md"),
                                 "--out", str(ws / "inside.md"), "--cwd", str(ws), "--model", "m",
                                 "--bin", str(tmp / "fake.py")], capture_output=True, text=True, encoding="utf-8",
-                               env={**os.environ, "FAKE_TEXT": GOOD})
+                               env=_env({"FAKE_TEXT": GOOD}))
             rows.append(("R15 --out 이 --cwd 안 → 종료 2, 작업 폴더 무변경 (F02)",
                          p.returncode == 2 and sorted(q.name for q in ws.iterdir()) == before, f"rc={p.returncode}"))
 
@@ -267,7 +272,7 @@ def main() -> int:
                         "--out", str(tmp / f"r18-{i}.md"), "--cwd", str(ws), "--model", "m", "--effort", "high",
                         "--bin", str(tmp / "fake.py")]
                 argv[argv.index(flag) + 1] = val
-                p = subprocess.run(argv + ["--print-plan"], capture_output=True, text=True, encoding="utf-8")
+                p = subprocess.run(argv + ["--print-plan"], capture_output=True, text=True, encoding="utf-8", env=_env())
                 rows.append((f"R18-{i} 허용하지 않는 {flag} {val!r} → 종료 2 (F05 · M3)", p.returncode == 2, f"rc={p.returncode}"))
 
             rc, text, st, out = run(tmp, "codex", "r19", {"FAKE_MODE": "echo_stdin", "FAKE_TEXT": GOOD})
@@ -292,7 +297,7 @@ def main() -> int:
             (tmp / "bad.md").write_bytes(b"\xff\xfe\x00bad")
             p = subprocess.run([sys.executable, str(TOOL), "--agent", "codex", "--prompt-file", str(tmp / "bad.md"),
                                 "--out", str(tmp / "r22.md"), "--cwd", str(ws), "--model", "m", "--bin", str(tmp / "fake.py")],
-                               capture_output=True, text=True, encoding="utf-8")
+                               capture_output=True, text=True, encoding="utf-8", env=_env())
             rows.append(("R22 UTF-8 이 아닌 프롬프트 → 종료 2, 트레이스백 없음 (F10)",
                          p.returncode == 2 and "Traceback" not in p.stderr, f"rc={p.returncode}"))
 
@@ -300,7 +305,7 @@ def main() -> int:
             cmd = pl.get("cmd", [])
             p = subprocess.run([sys.executable, str(TOOL), "--agent", "codex", "--prompt-file", str(tmp / "prompt.md"),
                                 "--out", str(tmp / "r23b.md"), "--cwd", str(ws), "--model", "m", "--effort", "high",
-                                "--bin", "toolbin", "--print-plan"], capture_output=True, text=True, encoding="utf-8")
+                                "--bin", "toolbin", "--print-plan"], capture_output=True, text=True, encoding="utf-8", env=_env())
             cmd_e = json.loads(p.stdout).get("cmd", []) if p.returncode == 0 else []
             rows.append(("R23 codex 계획: 마지막 인자 '-', effort 는 따옴표 없는 model_reasoning_effort=high (F05 c)",
                          cmd[-1:] == ["-"] and "model_reasoning_effort=high" in cmd_e, f"{cmd[-2:]} {cmd_e[-3:]}"))
@@ -327,7 +332,7 @@ def main() -> int:
 
             p = subprocess.run([sys.executable, str(TOOL), "--agent", "codex", "--prompt-file", str(tmp / "prompt.md"),
                                 "--out", str(tmp / "r27.md"), "--cwd", str(ws), "--model", "", "--bin", "toolbin",
-                                "--print-plan"], capture_output=True, text=True, encoding="utf-8")
+                                "--print-plan"], capture_output=True, text=True, encoding="utf-8", env=_env())
             rows.append(("R27 빈 --model → 종료 2 (N01)", p.returncode == 2, f"rc={p.returncode}"))
 
             # ---- AGY 적대 검토 r3 의 남는 변이 (M11, M13, M14) ----
@@ -476,7 +481,7 @@ def main() -> int:
                  "--out", str(out32), "--cwd", str(gws), "--model", "m", "--bin", str(tmp / "fake.py"),
                  "--diff-base", base_rev, "--deny-read", "secret_*.md", "--gate-report", str(g_rep)],
                 capture_output=True, text=True, encoding="utf-8",
-                env={**os.environ, "FAKE_TEXT": claude_json_ok},
+                env=_env({"FAKE_TEXT": claude_json_ok}),
             )
             sent32 = Path(str(out32) + ".prompt.md").read_text(encoding="utf-8") if Path(str(out32) + ".prompt.md").is_file() else ""
             # R2-F02: --deny-read reports/gate_report.json 지정 시 작업 폴더의 gate_report.json 자동 첨부도 차단되어야 함
@@ -486,7 +491,7 @@ def main() -> int:
                  "--out", str(out32_deny_s9), "--cwd", str(gws), "--model", "m", "--bin", str(tmp / "fake.py"),
                  "--deny-read", "reports/gate_report.json"],
                 capture_output=True, text=True, encoding="utf-8",
-                env={**os.environ, "FAKE_TEXT": claude_json_ok},
+                env=_env({"FAKE_TEXT": claude_json_ok}),
             )
             sent32_deny_s9 = Path(str(out32_deny_s9) + ".prompt.md").read_text(encoding="utf-8") if Path(str(out32_deny_s9) + ".prompt.md").is_file() else ""
             out32_cdx = tmp / "r32_cdx.md"
@@ -495,14 +500,14 @@ def main() -> int:
                  "--out", str(out32_cdx), "--cwd", str(gws), "--model", "m", "--bin", str(tmp / "fake.py"),
                  "--diff-base", base_rev],
                 capture_output=True, text=True, encoding="utf-8",
-                env={**os.environ, "FAKE_TEXT": GOOD, "FAKE_ERR": "session id: 01a27-codex-sid\n"},
+                env=_env({"FAKE_TEXT": GOOD, "FAKE_ERR": "session id: 01a27-codex-sid\n"}),
             )
             st32 = json.loads(Path(str(out32_cdx) + ".status.json").read_text(encoding="utf-8")) if Path(str(out32_cdx) + ".status.json").is_file() else {}
             p32_bad = subprocess.run(
                 [sys.executable, str(TOOL), "--agent", "codex", "--prompt-file", str(tmp / "prompt.md"),
                  "--out", str(tmp / "r32_bad.md"), "--cwd", str(gws), "--model", "m", "--bin", str(tmp / "fake.py"),
                  "--diff-base", "no-such-rev-999"],
-                capture_output=True, text=True, encoding="utf-8", env={**os.environ, "FAKE_TEXT": GOOD},
+                capture_output=True, text=True, encoding="utf-8", env=_env({"FAKE_TEXT": GOOD}),
             )
             exact_deny_ok = "EXACT_BLIND_SECRET_210" not in sent32 and "secret_exact.md" not in sent32 and "\x1b[" not in sent32
             case_insens_ok = ("BLIND_SECRET_TOKEN_210" not in sent32 and "SECRET_BLIND.md" not in sent32) if os.name == "nt" else True
@@ -548,7 +553,7 @@ def main() -> int:
                  "--out", str(out45), "--cwd", str(p_ws), "--model", "fake-model",
                  "--bin", str(tmp / "fake.py")],
                 capture_output=True, text=True, encoding="utf-8",
-                env={**os.environ, "FAKE_TEXT": GOOD},
+                env=_env({"FAKE_TEXT": GOOD}),
             )
             st45_path = Path(str(out45) + ".status.json")
             st45 = json.loads(st45_path.read_text(encoding="utf-8")) if st45_path.is_file() else {}
@@ -576,7 +581,7 @@ def main() -> int:
                 [sys.executable, str(TOOL), "--agent", "codex", "--prompt-file", str(tmp / "prompt.md"),
                  "--out", str(out_miss_bin), "--cwd", str(ws), "--model", "m",
                  "--bin", "__missing_review_bin_h231__"],
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                capture_output=True, text=True, encoding="utf-8", errors="replace", env=_env(),
             )
             rows.append((
                 "H231-U11-U16 review_run.py: --head 참고 줄 · FileNotFoundError 시 --bin/PATH 힌트",
@@ -602,7 +607,7 @@ def main() -> int:
                     "--bin", str(tmp / "fake.py"), *(extra_args or []),
                 ]
                 proc = subprocess.run(cmd_l, capture_output=True, text=True, encoding="utf-8",
-                                      env={**os.environ, **env_extra}, stdin=None, timeout=60)
+                                      env=_env(env_extra), stdin=None, timeout=60)
                 st_p = Path(str(out_p) + ".status.json")
                 st_d = json.loads(st_p.read_text(encoding="utf-8")) if st_p.exists() else {}
                 return proc.returncode, proc.stdout + proc.stderr, st_d, st_p
@@ -692,13 +697,13 @@ def main() -> int:
                 [sys.executable, str(TOOL), "--agent", "codex", "--prompt-file", str(tmp / "prompt.md"),
                  "--out", str(h236_dir / "plan-nongit.md"), "--cwd", str(ws), "--model", "fake-model",
                  "--bin", "toolbin", "--print-plan"],
-                capture_output=True, text=True, encoding="utf-8",
+                capture_output=True, text=True, encoding="utf-8", env=_env(),
             )
             p_git = subprocess.run(
                 [sys.executable, str(TOOL), "--agent", "codex", "--prompt-file", str(tmp / "prompt.md"),
                  "--out", str(h236_dir / "plan-git.md"), "--cwd", str(git_ws / "sub"), "--model", "fake-model",
                  "--bin", "toolbin", "--print-plan"],
-                capture_output=True, text=True, encoding="utf-8",
+                capture_output=True, text=True, encoding="utf-8", env=_env(),
             )
             pl_nongit = json.loads(p_nongit.stdout) if p_nongit.returncode == 0 else {}
             pl_git = json.loads(p_git.stdout) if p_git.returncode == 0 else {}
@@ -738,7 +743,7 @@ def main() -> int:
                  "--out", str(m_out_hi), "--cwd", str(m_ws_hi), "--model", "fake-model",
                  "--bin", str(tmp / "fake.py")],
                 capture_output=True, text=True, encoding="utf-8",
-                env={**os.environ, "FAKE_TEXT": GOOD},
+                env=_env({"FAKE_TEXT": GOOD}),
             )
             m_st_hi = json.loads(Path(str(m_out_hi) + ".status.json").read_text(encoding="utf-8")) \
                 if Path(str(m_out_hi) + ".status.json").is_file() else {}
@@ -754,7 +759,7 @@ def main() -> int:
                  "--out", str(m_out_lo), "--cwd", str(m_ws_lo), "--model", "fake-model",
                  "--bin", str(tmp / "fake.py")],
                 capture_output=True, text=True, encoding="utf-8",
-                env={**os.environ, "FAKE_TEXT": GOOD},
+                env=_env({"FAKE_TEXT": GOOD}),
             )
             m_st_lo = json.loads(Path(str(m_out_lo) + ".status.json").read_text(encoding="utf-8")) \
                 if Path(str(m_out_lo) + ".status.json").is_file() else {}
@@ -788,14 +793,14 @@ def main() -> int:
                  "--out", str(out_s), "--cwd", str(gws), "--model", "fake-model",
                  "--diff-base", base_rev, "--bin", str(tmp / "fake.py")],
                 capture_output=True, text=True, encoding="utf-8",
-                env={**os.environ, "FAKE_TEXT": GOOD},
+                env=_env({"FAKE_TEXT": GOOD}),
             )
             p_r = subprocess.run(
                 [sys.executable, str(TOOL), "--agent", "codex", "--prompt-file", str(h241_risk_p),
                  "--out", str(out_r), "--cwd", str(ws), "--model", "fake-model",
                  "--bin", str(tmp / "fake.py")],
                 capture_output=True, text=True, encoding="utf-8",
-                env={**os.environ, "FAKE_TEXT": GOOD},
+                env=_env({"FAKE_TEXT": GOOD}),
             )
             sent_s = Path(str(out_s) + ".prompt.md").read_text(encoding="utf-8") if Path(str(out_s) + ".prompt.md").is_file() else ""
             sent_r = Path(str(out_r) + ".prompt.md").read_text(encoding="utf-8") if Path(str(out_r) + ".prompt.md").is_file() else ""
@@ -819,7 +824,7 @@ def main() -> int:
                  "--out", str(out_dr), "--cwd", str(gws_risk), "--model", "fake-model",
                  "--diff-base", rb_risk, "--bin", str(tmp / "fake.py")],
                 capture_output=True, text=True, encoding="utf-8",
-                env={**os.environ, "FAKE_TEXT": GOOD},
+                env=_env({"FAKE_TEXT": GOOD}),
             )
             sent_dr = Path(str(out_dr) + ".prompt.md").read_text(encoding="utf-8") if Path(str(out_dr) + ".prompt.md").is_file() else ""
             st_dr = json.loads(Path(str(out_dr) + ".status.json").read_text(encoding="utf-8")) if Path(str(out_dr) + ".status.json").is_file() else {}
@@ -870,7 +875,7 @@ def main() -> int:
                  "--out", str(out_b), "--cwd", str(ws), "--model", "fake-model",
                  "--bin", str(tmp / "fake.py")],
                 capture_output=True, text=True, encoding="utf-8",
-                env={**os.environ, "FAKE_TEXT": GOOD},
+                env=_env({"FAKE_TEXT": GOOD}),
             )
             st_b = json.loads(Path(str(out_b) + ".status.json").read_text(encoding="utf-8")) if Path(str(out_b) + ".status.json").is_file() else {}
             sent_b = Path(str(out_b) + ".prompt.md").read_text(encoding="utf-8") if Path(str(out_b) + ".prompt.md").is_file() else ""
@@ -896,7 +901,7 @@ def main() -> int:
                  "--out", str(out_fp), "--cwd", str(gws_fp), "--model", "fake-model",
                  "--diff-base", rb_fp, "--bin", str(tmp / "fake.py")],
                 capture_output=True, text=True, encoding="utf-8",
-                env={**os.environ, "FAKE_TEXT": GOOD},
+                env=_env({"FAKE_TEXT": GOOD}),
             )
             st_fp = json.loads(Path(str(out_fp) + ".status.json").read_text(encoding="utf-8")) if Path(str(out_fp) + ".status.json").is_file() else {}
 
@@ -911,7 +916,7 @@ def main() -> int:
                  "--out", str(out_late), "--cwd", str(gws_fp), "--model", "fake-model",
                  "--diff-base", rb_fp, "--bin", str(tmp / "fake.py")],
                 capture_output=True, text=True, encoding="utf-8",
-                env={**os.environ, "FAKE_TEXT": GOOD},
+                env=_env({"FAKE_TEXT": GOOD}),
             )
             st_late = json.loads(Path(str(out_late) + ".status.json").read_text(encoding="utf-8")) if Path(str(out_late) + ".status.json").is_file() else {}
 
@@ -925,7 +930,7 @@ def main() -> int:
                  "--out", str(out_bd), "--cwd", str(bundle_d), "--model", "fake-model",
                  "--bin", str(tmp / "fake.py")],
                 capture_output=True, text=True, encoding="utf-8",
-                env={**os.environ, "FAKE_TEXT": claude_json_ok},
+                env=_env({"FAKE_TEXT": claude_json_ok}),
             )
             st_bd = json.loads(Path(str(out_bd) + ".status.json").read_text(encoding="utf-8")) if Path(str(out_bd) + ".status.json").is_file() else {}
             out_bd_deny = tmp / "h241-bundle-deny-r1.md"
@@ -934,7 +939,7 @@ def main() -> int:
                  "--out", str(out_bd_deny), "--cwd", str(bundle_d), "--model", "fake-model",
                  "--deny-read", "web.diff", "--bin", str(tmp / "fake.py")],
                 capture_output=True, text=True, encoding="utf-8",
-                env={**os.environ, "FAKE_TEXT": claude_json_ok},
+                env=_env({"FAKE_TEXT": claude_json_ok}),
             )
             st_bd_deny = json.loads(Path(str(out_bd_deny) + ".status.json").read_text(encoding="utf-8")) if Path(str(out_bd_deny) + ".status.json").is_file() else {}
 
@@ -947,7 +952,7 @@ def main() -> int:
                  "--out", str(out_repo_nodiff), "--cwd", str(gws_fp), "--model", "fake-model",
                  "--bin", str(tmp / "fake.py")],
                 capture_output=True, text=True, encoding="utf-8",
-                env={**os.environ, "FAKE_TEXT": GOOD},
+                env=_env({"FAKE_TEXT": GOOD}),
             )
             st_repo_nodiff = json.loads(Path(str(out_repo_nodiff) + ".status.json").read_text(encoding="utf-8")) if Path(str(out_repo_nodiff) + ".status.json").is_file() else {}
 
@@ -964,7 +969,7 @@ def main() -> int:
                  "--out", str(out_r2_neg), "--cwd", str(ws), "--model", "fake-model",
                  "--bin", str(tmp / "fake.py")],
                 capture_output=True, text=True, encoding="utf-8",
-                env={**os.environ, "FAKE_TEXT": GOOD},
+                env=_env({"FAKE_TEXT": GOOD}),
             )
             st_r2_neg = json.loads(Path(str(out_r2_neg) + ".status.json").read_text(encoding="utf-8")) if Path(str(out_r2_neg) + ".status.json").is_file() else {}
 
@@ -987,7 +992,7 @@ def main() -> int:
                      "--out", str(out_i), "--cwd", str(ws), "--model", "fake-model",
                      "--bin", str(tmp / "fake.py")],
                     capture_output=True, text=True, encoding="utf-8",
-                    env={**os.environ, "FAKE_TEXT": GOOD},
+                    env=_env({"FAKE_TEXT": GOOD}),
                 )
                 st_i = json.loads(Path(str(out_i) + ".status.json").read_text(encoding="utf-8")) if Path(str(out_i) + ".status.json").is_file() else {}
                 if pr_i.returncode != 0 or want_cat not in (st_i.get("matrix_triggers") or []):
@@ -1004,6 +1009,215 @@ def main() -> int:
                 and proc_r2_neg.returncode == 0 and st_r2_neg.get("matrix_triggers") == []
                 and not r2_pos_bad,
                 f"b={st_b.get('matrix_triggers')} fp={st_fp.get('matrix_triggers')} late={st_late.get('matrix_triggers')} bd={st_bd.get('matrix_triggers')} bd_deny={st_bd_deny.get('matrix_triggers')} repo_nd={st_repo_nodiff.get('matrix_triggers')} r2_neg={st_r2_neg.get('matrix_triggers')} r2_pos_bad={r2_pos_bad}",
+            ))
+
+            # ---- WO-H282 HW-54: 고위험 --fallback-ok 동의 대기 재실행 및 0바이트 한도 실패 프롬프트 미보관 ----
+            hw54_dir = tmp / "hw54"
+            hw54_dir.mkdir()
+            hw54_cfg = hw54_dir / "agents.toml"
+            hw54_cfg.write_text(
+                '[agents.codex]\nfamily = "openai"\nmodel = "m-primary"\neffort = "medium"\nfallback = ["codex:m-fb"]\n',
+                encoding="utf-8",
+            )
+            hw54_fake = hw54_dir / "fake_quota.py"
+            hw54_fake.write_text(
+                'import os, sys, pathlib\n'
+                'args = sys.argv[1:]\n'
+                'model = args[args.index("-m") + 1] if "-m" in args else ""\n'
+                'out = args[args.index("-o") + 1] if "-o" in args else ""\n'
+                'if model == "m-primary" and os.environ.get("FAKE_QUOTA") == "1":\n'
+                '    sys.stderr.write("ERROR: You\'ve hit your usage limit.\\n")\n'
+                '    if out and os.environ.get("FAKE_ZERO_OUT") == "1":\n'
+                '        pathlib.Path(out).write_text("", encoding="utf-8")\n'
+                '    sys.exit(1)\n'
+                'if out:\n'
+                '    pathlib.Path(out).write_text("## 결과\\n\\n지적 없음\\n\\n판정: PASS\\n", encoding="utf-8")\n'
+                'sys.exit(0)\n',
+                encoding="utf-8",
+            )
+            hw54_risky = hw54_dir / "risky.md"
+            hw54_risky.write_text("로그인 권한 검사 로직을 검토하라. 마지막 줄 '판정: PASS'.\n", encoding="utf-8")
+
+            def _run_hw54(out_p: Path, extra_args: list[str] | None = None, env_extra: dict[str, str] | None = None):
+                p_hw = subprocess.run(
+                    [sys.executable, str(TOOL), "--agent", "codex", "--prompt-file", str(hw54_risky),
+                     "--out", str(out_p), "--cwd", str(ws), "--agents-config", str(hw54_cfg),
+                     "--cap-seconds", "60", "--bin", str(hw54_fake), *(extra_args or [])],
+                    capture_output=True, text=True, encoding="utf-8",
+                    env=_env(env_extra), stdin=subprocess.DEVNULL, timeout=120,
+                )
+                st_p = Path(str(out_p) + ".status.json")
+                try:
+                    st_d = json.loads(st_p.read_text(encoding="utf-8")) if st_p.is_file() else {}
+                except json.JSONDecodeError:
+                    st_d = {}
+                return p_hw.returncode, p_hw.stdout + p_hw.stderr, st_d
+
+            # 0바이트 out 이 생성된 동의 대기 정지 → 미동의 재실행 차단(2) → --fallback-ok 재실행 정리 후 대체 통과, 0바이트 실패는 보관 안 함
+            arch_a = hw54_dir / "arch_a"
+            out_a = hw54_dir / "case-a-r1.md"
+            out_a_fb = hw54_dir / "case-a-r1fba.md"
+            rc_a1, err_a1, st_a1 = _run_hw54(out_a, ["--archive-prompt", str(arch_a)], {"FAKE_QUOTA": "1", "FAKE_ZERO_OUT": "1"})
+            out_a_fb_existed_1 = out_a_fb.exists()
+            arch_a_after_fail = sorted(p.name for p in arch_a.iterdir()) if arch_a.is_dir() else []
+            rc_a2, _, _ = _run_hw54(out_a, ["--archive-prompt", str(arch_a)], {"FAKE_QUOTA": "1", "FAKE_ZERO_OUT": "1"})
+            rc_a3, err_a3, _ = _run_hw54(out_a, ["--fallback-ok", "--archive-prompt", str(arch_a)], {"FAKE_QUOTA": "1", "FAKE_ZERO_OUT": "1"})
+            st_a_fb = json.loads(Path(str(out_a_fb) + ".status.json").read_text(encoding="utf-8")) if Path(str(out_a_fb) + ".status.json").is_file() else {}
+            arch_a_after_ok = sorted(p.name for p in arch_a.iterdir()) if arch_a.is_dir() else []
+
+            # out 파일이 아예 없는 동의 대기 정지 → --fallback-ok 재실행 정리 후 대체 통과, 0바이트 실패 미보관
+            arch_b = hw54_dir / "arch_b"
+            out_b = hw54_dir / "case-b-r1.md"
+            out_b_fb = hw54_dir / "case-b-r1fba.md"
+            rc_b1, err_b1, st_b1 = _run_hw54(out_b, ["--archive-prompt", str(arch_b)], {"FAKE_QUOTA": "1", "FAKE_ZERO_OUT": "0"})
+            out_b_existed_1 = out_b.exists()
+            arch_b_after_fail = sorted(p.name for p in arch_b.iterdir()) if arch_b.is_dir() else []
+            rc_b2, err_b2, _ = _run_hw54(out_b, ["--fallback-ok", "--archive-prompt", str(arch_b)], {"FAKE_QUOTA": "1", "FAKE_ZERO_OUT": "0"})
+            arch_b_after_ok = sorted(p.name for p in arch_b.iterdir()) if arch_b.is_dir() else []
+
+            rows.append((
+                "HW54-01 고위험 동의 대기 정지(fallback_consent_pending=True · 0바이트 미보관) → 미동의 재실행 종료 2 → --fallback-ok 재실행 정리 후 대체 통과",
+                rc_a1 == 1 and st_a1.get("fallback_consent_pending") is True and st_a1.get("valid") is False
+                and st_a1.get("prompt_archive") is None and arch_a_after_fail == [] and not out_a_fb_existed_1
+                and rc_a2 == 2
+                and rc_a3 == 0 and out_a_fb.is_file() and st_a_fb.get("verdict") == "PASS" and st_a_fb.get("model") == "m-fb"
+                and arch_a_after_ok == [out_a_fb.name + ".prompt.md"]
+                and rc_b1 == 1 and not out_b_existed_1 and st_b1.get("fallback_consent_pending") is True
+                and st_b1.get("valid") is False and st_b1.get("prompt_archive") is None and arch_b_after_fail == []
+                and rc_b2 == 0 and out_b_fb.is_file() and arch_b_after_ok == [out_b_fb.name + ".prompt.md"],
+                f"a=({rc_a1},{st_a1.get('fallback_consent_pending')},{arch_a_after_fail},{rc_a2},{rc_a3},{arch_a_after_ok}) "
+                f"b=({rc_b1},{out_b_existed_1},{arch_b_after_fail},{rc_b2},{arch_b_after_ok}) err={err_a3[-180:]!r}",
+            ))
+
+            # 일반 leftovers / 비어있지 않은 out / 일반 실패 / 깨진·비객체 status JSON / valid=True / status 없음은 --fallback-ok 에서도 종료 2 유지
+            guard_ok = hw54_dir / "guard-ok.md"
+            guard_ok.write_text(GOOD, encoding="utf-8")
+            Path(str(guard_ok) + ".status.json").write_text(json.dumps({"valid": True}), encoding="utf-8")
+            rc_g_ok, _, _ = _run_hw54(guard_ok, ["--fallback-ok"])
+
+            guard_nonempty = hw54_dir / "guard-nonempty.md"
+            guard_nonempty.write_text("일부 출력\n", encoding="utf-8")
+            Path(str(guard_nonempty) + ".status.json").write_text(
+                json.dumps({"fallback_consent_pending": True, "valid": False}), encoding="utf-8"
+            )
+            rc_g_nonempty, _, _ = _run_hw54(guard_nonempty, ["--fallback-ok"])
+
+            guard_fail = hw54_dir / "guard-fail.md"
+            guard_fail.write_text("", encoding="utf-8")
+            Path(str(guard_fail) + ".status.json").write_text(json.dumps({"valid": False}), encoding="utf-8")
+            rc_g_fail, _, _ = _run_hw54(guard_fail, ["--fallback-ok"])
+
+            guard_badjson = hw54_dir / "guard-badjson.md"
+            guard_badjson.write_text("", encoding="utf-8")
+            Path(str(guard_badjson) + ".status.json").write_text("{broken", encoding="utf-8")
+            rc_g_badjson, _, _ = _run_hw54(guard_badjson, ["--fallback-ok"])
+
+            guard_arrjson = hw54_dir / "guard-arrjson.md"
+            guard_arrjson.write_text("", encoding="utf-8")
+            Path(str(guard_arrjson) + ".status.json").write_text("[]", encoding="utf-8")
+            rc_g_arrjson, _, _ = _run_hw54(guard_arrjson, ["--fallback-ok"])
+
+            guard_validtrue = hw54_dir / "guard-validtrue.md"
+            guard_validtrue.write_text("", encoding="utf-8")
+            Path(str(guard_validtrue) + ".status.json").write_text(
+                json.dumps({"fallback_consent_pending": True, "valid": True}), encoding="utf-8"
+            )
+            rc_g_validtrue, _, _ = _run_hw54(guard_validtrue, ["--fallback-ok"])
+
+            guard_nostatus = hw54_dir / "guard-nostatus.md"
+            Path(str(guard_nostatus) + ".stderr.txt").write_text("prev err\n", encoding="utf-8")
+            rc_g_nostatus, _, _ = _run_hw54(guard_nostatus, ["--fallback-ok"])
+
+            rows.append((
+                "HW54-02 일반 완료·비어있지 않은 out·일반 실패·깨진/비객체 status·valid=True·status 없음은 --fallback-ok 에서도 종료 2 차단 및 보존",
+                [rc_g_ok, rc_g_nonempty, rc_g_fail, rc_g_badjson, rc_g_arrjson, rc_g_validtrue, rc_g_nostatus] == [2] * 7
+                and guard_ok.read_text(encoding="utf-8") == GOOD
+                and guard_nonempty.read_text(encoding="utf-8") == "일부 출력\n"
+                and Path(str(guard_badjson) + ".status.json").read_text(encoding="utf-8") == "{broken"
+                and Path(str(guard_nostatus) + ".stderr.txt").read_text(encoding="utf-8") == "prev err\n",
+                f"rcs={[rc_g_ok, rc_g_nonempty, rc_g_fail, rc_g_badjson, rc_g_arrjson, rc_g_validtrue, rc_g_nostatus]}",
+            ))
+
+            # ---- WO-H282 H-01: Windows NTFS WSL LXSS reparse point snapshot 처리 및 변조 감지 ----
+            import hashlib as _hashlib
+            import types as _types
+            h01_ws = tmp / "h01_ws"
+            (h01_ws / ".venv-wsl" / "bin").mkdir(parents=True)
+            h01_norm = h01_ws / "normal.txt"
+            h01_py = h01_ws / ".venv-wsl" / "bin" / "python"
+            h01_fifo = h01_ws / "pipe.fifo"
+            h01_norm.write_text("hello\n", encoding="utf-8", newline="\n")
+            h01_py.write_text("lxss-placeholder", encoding="utf-8")
+            h01_fifo.write_text("fifo-placeholder", encoding="utf-8")
+            key_py = os.path.normcase(os.path.abspath(str(h01_py)))
+            key_fifo = os.path.normcase(os.path.abspath(str(h01_fifo)))
+            mock_state = {"py_reparse": True, "mtime_bump": 0, "open_blocked": 0}
+            orig_lstat = rr.os.lstat
+            orig_open = open
+
+            def _h01_lstat(path):
+                st_real = orig_lstat(path)
+                k = os.path.normcase(os.path.abspath(os.fspath(path)))
+                if k == key_py and mock_state["py_reparse"]:
+                    return _types.SimpleNamespace(
+                        st_mode=st_real.st_mode,
+                        st_size=st_real.st_size,
+                        st_mtime_ns=st_real.st_mtime_ns + mock_state["mtime_bump"],
+                        st_ctime_ns=st_real.st_ctime_ns,
+                        st_ino=st_real.st_ino,
+                        st_reparse_tag=0xA000001D,
+                    )
+                if k == key_fifo:
+                    return _types.SimpleNamespace(
+                        st_mode=st_real.st_mode,
+                        st_size=st_real.st_size,
+                        st_mtime_ns=st_real.st_mtime_ns,
+                        st_ctime_ns=st_real.st_ctime_ns,
+                        st_ino=st_real.st_ino,
+                        st_reparse_tag=0x80000024,
+                    )
+                return st_real
+
+            def _h01_open(file, *a, **kw):
+                if isinstance(file, (str, bytes, os.PathLike)):
+                    k = os.path.normcase(os.path.abspath(os.fspath(file)))
+                    if (k == key_py and mock_state["py_reparse"]) or k == key_fifo:
+                        mock_state["open_blocked"] += 1
+                        raise OSError(22, "Invalid argument", str(file))
+                return orig_open(file, *a, **kw)
+
+            rr.os.lstat = _h01_lstat
+            rr.open = _h01_open
+            try:
+                snap_before = rr.snapshot(h01_ws)
+                snap_same = rr.snapshot(h01_ws)
+                mock_state["mtime_bump"] = 1
+                snap_meta_changed = rr.snapshot(h01_ws)
+                mock_state["py_reparse"] = False
+                h01_py.write_text("replaced-regular-file\n", encoding="utf-8", newline="\n")
+                snap_replaced = rr.snapshot(h01_ws)
+                h01_py.unlink()
+                snap_deleted = rr.snapshot(h01_ws)
+            finally:
+                rr.os.lstat = orig_lstat
+                if "open" in rr.__dict__:
+                    del rr.__dict__["open"]
+            py_fp1 = snap_before.get(".venv-wsl/bin/python", "")
+            fifo_fp1 = snap_before.get("pipe.fifo", "")
+            norm_hash = _hashlib.sha256(b"hello\n").hexdigest()
+            rep_hash = _hashlib.sha256(b"replaced-regular-file\n").hexdigest()
+            rows.append((
+                "H01-01 WSL LXSS reparse point(0xA000001D/0x80000024) open() 없이 snapshot() 통과 · 메타 변경/일반 파일 교체/삭제 시 변조 감지",
+                mock_state["open_blocked"] == 0
+                and py_fp1.startswith("reparse:a000001d:")
+                and fifo_fp1.startswith("reparse:80000024:")
+                and snap_before.get("normal.txt") == norm_hash
+                and snap_same == snap_before
+                and snap_meta_changed.get(".venv-wsl/bin/python") != py_fp1
+                and snap_replaced.get(".venv-wsl/bin/python") == rep_hash
+                and snap_replaced.get(".venv-wsl/bin/python") != py_fp1
+                and ".venv-wsl/bin/python" not in snap_deleted,
+                f"blocked={mock_state['open_blocked']} py1={py_fp1!r} py_rep={snap_replaced.get('.venv-wsl/bin/python')!r}",
             ))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

@@ -11,6 +11,8 @@ S5에서는 필수 동작을 놓치는 시험이나 잘못된 기대값을 확�
 
 - **새 세션 원칙**: 검토자는 기본적으로 새 세션으로 실행한다(이전 회차 대화 이어받기 · 포크 없음). 최종 `판정: PASS` 는 항상 새 세션에서만 유효하다.
 - **전수 점검 표 (고위험 변경 한정)**: 변경이 **로그인 · 인증/권한 · 공유 상태 · 비동기/동시성** 처리를 건드릴 때만 1회차(r1)부터 `동작 × 가능한 끼어들기/실패 사건` 점검 표를 작성하고, 확인하지 못한 칸은 `미확인 칸` 목록으로 명시하며, 현재 범위 밖의 발견은 `범위 밖 발견` 으로 분리한다. 이런 영역을 건드리지 않는 단순 변경에는 강제하지 않는다.
+- **첫 회차 전수 점검 · 재검토 집중**: 첫 시험 · 구현 검토(r1)에서는 한 건을 찾았다고 멈추지 말고 요구사항마다 훑어 찾은 문제를 한 번에 모두 적는다. 재검토(r2+)에서는 앞 지적의 해소와 바뀐 부분(연결 경로 포함)에 집중한다.
+- **S9 신규·예외 테스트 근거 확인**: S9 검토 입력에 신규·예외 테스트 인용 근거 점검 표가 붙어 있으면 표에 실린 모든 테스트의 인용 근거를 확인한다. 근거가 확인되지 않았거나 무관한 인용인 테스트가 하나라도 있으면 `확인 필요` 또는 `수정` 으로 지적하고 `판정: PASS` 를 내지 않는다(`판정: REVISE`).
 
 작업 목표에 없는 문법 지원, 가상의 입력 변형, 설계 취향만으로 수정이나 추가 시험을 요구하지 않는다. 지적이 없으면 그대로 승인한다. 지적 건수는 검토 품질의 지표가 아니다.
 
@@ -22,6 +24,8 @@ In S5, check for tests that miss required behavior or assert the wrong expected 
 
 - **Fresh session principle**: Reviewers run in a fresh session by default (no resume or fork of prior rounds). A final `판정: PASS` is ALWAYS issued from a fresh session.
 - **Exhaustive check matrix (high-risk changes only)**: Only when changes touch **login, auth/permissions, shared state, or async/concurrency** handling, attach an `action × possible interleaving/failure events` check matrix from round 1, explicitly list any unchecked cells, and separate out-of-scope findings from in-scope defects. Do NOT force this matrix on simple changes that do not touch those areas.
+- **Full sweep in round 1 · focused re-reviews**: In the first test or implementation review (r1), do not stop after finding one issue — walk through every requirement and report all findings at once. In re-reviews (r2+), focus on whether prior findings were resolved and on changed code and connected paths.
+- **S9 new/exception test basis check**: When an S9 review input includes a new/exception test cited-basis table, verify the cited basis for every listed test. If any test's basis is unverified or unrelated, report it as `확인 필요` or `수정` and do NOT emit `판정: PASS` (emit `판정: REVISE`).
 
 Do not demand fixes or additional tests solely for syntax support outside the task goal, hypothetical input variations, or design preferences. If there are no findings, approve as is. The number of findings is not a measure of review quality.
 
@@ -34,6 +38,7 @@ Do not demand fixes or additional tests solely for syntax support outside the ta
 | 거부 | 요구사항 위반, 정상 경로 실패 또는 실질적인 보호 기능 손상이 확인됨 | 필요한 범위만 수정. 추가 검토 여부는 별도로 판단 | `판정: REVISE` |
 
 - 답의 **마지막 비지 않은 줄**은 반드시 `판정: PASS` 또는 `판정: REVISE` 로 끝낸다.
+- 거부할 때는 판정 줄보다 앞에 `이유: <사용자에게 어떤 일이 생기는지 쉬운 말 한 문장>` 줄을 하나 둔다. 지적 번호나 내부 이름을 쓰지 않는다(예: `이유: 저장 중에 끄면 쓴 글이 사라진다.`).
 - 알려진 한계에는 **지원 범위에서 제외되는 이유와 실제 영향**만 적는다. 수정·테스트 추가·재검토·별도 WO·사용자 승인 요청을 자동으로 만들지 않는다. 새 영향, 실제 실패, 요구사항 변경이 없으면 다음 회차에서 다시 지적하지 않는다.
 - 기록 예시: `알려진 한계: 계획 표는 공식 템플릿의 단일 행을 지원한다. 여러 줄로 꾸민 설명은 표시가 일부 생략될 수 있으나 작업 ID·의존성·승인 판단에는 영향이 없다.`
 
@@ -64,7 +69,9 @@ Do not demand fixes or additional tests solely for syntax support outside the ta
 - 역순 범위의 의미를 추측해 지원할 필요는 없다. 읽지 못한 의존성을 삭제해 다음 작업을 시작하는 동작은 막아야 한다.
 - **도달 가능성 — 오타는 실제 입력이다.** 오타 · 잘못 쓴 범위 · 해석할 수 없는 표기는 사용자가 실제로 쓰는 입력이다. 그 입력에서 의존 · 승인 값이 사라져 **잘못된 재개 · 승인 · 종료**가 나오면 '합성 입력' · '실사용 개연성 없음'으로 기각하지 않고 거부(`수정` 이상)로 낸다. 요구할 고침은 그 값을 미결로 멈추게 하는 것이며, 그 표기의 의미 해석이나 문법 지원이 아니다. '가상의 입력 변형'으로 생략하는 것은 결과가 멈춤 · 표시 생략 쪽이거나 영향이 없을 때뿐이다.
 - Reachability: typos, mistyped ranges and unparseable notation are real user input. If such input makes a dependency or approval value disappear and the result is a wrong resume, approval or close, do not dismiss it as synthetic; report it as a rejection (`수정` or higher). The fix to ask for is fail-closed (keep it pending), not support for the notation.
-- 문서 파싱 자체가 제품 목표이거나 특정 문법 지원을 약속했다면 해당 명세를 따른다.
+- **구조화 계약 우선 · 자유 마크다운 파싱 테스트 증식 금지**: 판정 · 대조가 JSON/TOML/상태 파일(`.status.json`, `gate_report.json`) 같은 구조화된 기계 계약을 사용하는 경우, 자유 마크다운 서식 변형 지원이나 이를 방어하기 위한 마크다운 파싱 테스트 추가를 요구하지 않는다. 반대로 JSON/TOML/설정/API 응답 같은 구조화 데이터의 파싱 오류 · 스키마/타입 불일치(`bool`/`int` 혼동, 누락 · 손상 필드 등) · 실패 시 차단(fail-closed) 검증은 이 제외 대상이 아니며 정상 결함으로 지적하고 테스트로 잠근다.
+- **Structured contracts over free-form Markdown parsing**: When a verdict or cross-check uses a structured machine contract (JSON/TOML/status files such as `.status.json` or `gate_report.json`), do not demand free-form Markdown syntax support or extra Markdown-parsing tests. Conversely, structured-data parsing errors, schema/type mismatches (e.g., `bool` vs `int`, missing/corrupt fields), and fail-closed rejection on malformed JSON/TOML/API/config inputs remain in scope and should still be flagged and locked with tests.
+- 문서 파싱 자체가 제품 목표이거나 특정 문법 지원을 약속했다면 해당 명세를 따른다. (If document/Markdown parsing itself is the stated product goal or a specific syntax is promised, follow that specification.)
 
 ## 위험도 우회 방지 및 회차 상한
 
@@ -79,7 +86,7 @@ Do not demand fixes or additional tests solely for syntax support outside the ta
 
 ### 1. 기록 호환 (`mark.py review`)
 
-- `python harness/mark.py review <검토자> --role adversary --wo <ID> --round <N> --defects <K> --new-defects <M> --scope impl` 의 `K` 는 **남은 `차단` · `수정` + 해소 안 된 `확인 필요`** 건수만 센다.
+- `python harness/mark.py review <검토자> --role adversary --wo <ID> --round <N> --defects <K> --new-defects <M> --scope impl --from-status <status.json>` 의 `K` 는 **남은 `차단` · `수정` + 해소 안 된 `확인 필요`** 건수만 센다 (`--from-status` 는 `session_id` · `depth` · `seconds` · `finished_at` 과 깨끗한 작업 트리(`head_dirty == false`)의 `head_sha` 를 자동 복사한다; 명시한 `--head` 가 항상 우선하며, 상태 파일 없이 기록하거나 dirty/구형 상태 파일이면 `--head <커밋> --session <세션 ID>` 를 직접 전달한다).
 - `권고` · `기록` · `알려진 한계` 는 계약 결함이 아니므로 `K` 에 넣지 않는다.
 - 미해결 결함을 기록에서 빼거나 결함 수만 `0` 으로 바꿔 승인하지 않는다. `step.py` 의 C7 조건과 `review_run.py` 의 판정 줄 정규식(`VERDICT_RE`) · 종료 코드는 그대로 유지한다.
 
@@ -96,7 +103,8 @@ Do not demand fixes or additional tests solely for syntax support outside the ta
 | 알려진 한계만 남음 | 중대 지적 없음 | `stop` (알려진 한계만으로 다음 회차를 열지 않음) |
 
 - `stop` 은 추가 검토 종료만 뜻한다.
-- 거부 뒤에도 전체 재검토를 자동 반복하지 않으며, 추가 검토가 필요하면 `next_scope`(변경분과 연결 경로)에만 집중한다.
+- 재검토는 `차단` · `수정` · 해소되지 않은 `확인 필요` 가 남았을 때만 연다. `권고` · `기록`(알려진 한계 포함)만 있으면 다시 열지 않는다(회차 상한은 기본 3회 · 수렴 시 최대 5회 그대로 유지).
+- 거부 뒤에도 전체 재검토를 자동 반복하지 않으며, 추가 검토가 필요하면 `next_scope`(앞 지적의 해소와 바뀐 부분 · 연결 경로)에만 집중한다.
 
 ### 3. 검토 회차 상한과 진동 제동
 
@@ -107,7 +115,7 @@ Do not demand fixes or additional tests solely for syntax support outside the ta
 
 ### 4. 검토 전 검증 및 수정 설계 원칙
 
-- **검토 전 자체 검증과 하이브리드 맥락**: 1회차(`r1`) 검토 요청 전에는 프로젝트 품질 게이트 및 전체 테스트를 1회 실행해 플랫폼·교차 결함을 먼저 거르고, 2회차(`r2+`)부터는 공용 코어·어댑터 변경이 아니면 해당 범위만 실행한다. 탐색 턴 낭비를 줄이기 위해 `adapters/tools/review_run.py` 의 `--diff-base <기준>` 으로 변경 파일·호출부 역참조·diff 요약을 첨부하고 읽기 전용 저장소 열람을 열어 둔다(`--agent codex` 또는 `--agent claude`).
+- **검토 앞당기기와 단계 순서**: 위험도와 무관하게 `구현 커밋 → G6 을 뺀 필수 관문의 정식 부분 판정(--only <G6 제외, GT 포함>, --feedback 아님, --admission-base <시험 작성 전 커밋(예: 선행 closed 태그 · S4 GT 기준 커밋)> 전달; 공식 H3 순서 B(시험)→C(잠금=base_tag)에서 <기준 태그>^1(B)이나 시험 작성 도중의 중간 커밋은 금지 — 비명시 자동 해석은 0개 계산 시 앞선 S4 GT 불일치를 GT · G6 모두 차단(이전 S4 GT 기록 없는 단독 G6 의 lock_parent 는 경고), 명시 --admission-base 는 S4 GT 대조를 생략하고 우선 적용되어 신규 시험 0개이면서 범위 안 테스트가 이미 모두 있을 때만 차단(선행 closed 태그와 같은 유지보수 기준 제외)하므로 반드시 최초 시험 작성 전 커밋(A) 또는 선행 closed 태그를 지정) → 독립 구현 검토(정식 S9 --scope impl 은 비Git 정적 근거 묶음이 아닌 깨끗한 Git 저장소/워크트리 --cwd 필수) → 통과한 같은 커밋에서 G6 단독 실행 + test_meaning.py s9-input --check-review <검토.status.json> 대조(누락 시험이 있으면 프롬프트에 `## S9 검토 필수 확인` 제목을 손으로 복사하지 말고 `adapters/tools/review_run.py --scope impl --gate-report reports/gate_report.json --s9-only-test <누락 nodeid>` 반복 지정으로 누락 시험만 새 독립 세션에 전달) → 합성 판정으로 종료` 순서로 진행한다. G6 이 몇 분이면 검토와 함께 돌려도 되지만, 같은 작업 폴더에서 병행하면 G6 이 `reports/` 를 갱신해 `review_run.py` 의 쓰기 금지 지문 검사에 걸리므로 병행할 때는 검토용 별도 체크아웃/워크트리를 쓰고 `--gate-report` 는 호출자 CWD 기준 사본 또는 `reports/runs/<pre-g6>.json` 경로로 지정한다(그렇지 않으면 순차 실행). 오래 걸리면 검토 결과를 본 뒤 돌린다(커밋이 바뀌면 그 G6 은 버린다). **조기 S9 와 G6 사이에는 `docs/HANDOFF.md` 를 수정·커밋하지 않는다**(커밋 SHA 가 바뀌어 합성 판정 · `s9-input --check-review` 가 실패하므로 기준 태그 전 S6 또는 합성 판정 뒤 S10 종료 커밋에서만 갱신). 1회차(`r1`) 검토는 요구사항마다 끝까지 훑어 찾은 문제를 한 번에 적고, 2회차(`r2+`)는 앞 지적의 해소와 바뀐 부분 · 연결 경로에 집중한다. 탐색 턴 낭비를 줄이기 위해 `adapters/tools/review_run.py` 의 `--diff-base <기준>` 으로 변경 파일·호출부 역참조·diff 요약을 첨부하고 읽기 전용 저장소 열람을 열어 둔다(`--agent codex` 또는 `--agent claude`).
 - **버그 현상 수용 · 수정 훈수 분리**: 검토자가 찾아낸 실패 현상과 도달 입력은 Red 사례로 확인해 반드시 고치되, 검토자가 덧붙인 수정 방법 아이디어는 정답이 아니므로 그대로 베끼지 않고 전체 생명주기(추가·수정·삭제·이름 변경)를 기준으로 직접 설계한다.
 - **파생 값 대신 정본(SOT) 직접 계산**: 게이트·판정 로직을 고칠 때 이벤트 로그 숫자나 이름 목록 같은 파생 데이터로 상태를 추정하지 않고 정본(Git 트리 · AST · 설정 파일)에서 직접 계산한다.
 

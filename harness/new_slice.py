@@ -113,33 +113,44 @@ def format_slices_section(
 
 
 
+def _clean_role_pairs(data: dict) -> dict[str, str]:
+    cleaned: dict[str, str] = {}
+    for k, v in data.items():
+        if k in ("status", "reason") or not isinstance(v, str):
+            continue
+        val = v.strip()
+        if val:
+            cleaned[k] = val
+    return cleaned
+
+
 def format_assignments_section(slice_id: str, last_slice: dict | None) -> tuple[str, str]:
-    if not last_slice:
+    if not isinstance(last_slice, dict) or not last_slice:
         msg = "# 기존 배정이 없습니다. python harness/roles.py --preset 으로 배정을 설정하세요.\n"
         return msg, ""
 
-    role_pairs = {k: v for k, v in last_slice.items() if k not in ("status", "reason")}
-    implementer = str(role_pairs.get("implementer", ""))
+    role_pairs = _clean_role_pairs(last_slice)
+    implementer = str(role_pairs.get("implementer", "")).strip()
 
     lines = [f"[slice.{slice_id}]", 'status = "open"']
     for k, v in role_pairs.items():
-        lines.append(f"{k} = {toml_str(str(v))}")
+        lines.append(f"{k} = {toml_str(v)}")
     lines.append('reason = "new_slice 초안"')
 
     return "\n".join(lines) + "\n", implementer
 
 
 def format_assignments_from_defaults(slice_id: str, defaults: dict) -> tuple[str, str]:
-    if not defaults:
+    if not isinstance(defaults, dict) or not defaults:
         msg = "# 기본 배정이 없습니다. python harness/roles.py --preset 으로 배정을 설정하세요.\n"
         return msg, ""
 
-    role_pairs = {k: v for k, v in defaults.items() if k not in ("status", "reason")}
-    implementer = str(role_pairs.get("implementer", ""))
+    role_pairs = _clean_role_pairs(defaults)
+    implementer = str(role_pairs.get("implementer", "")).strip()
 
     lines = [f"[slice.{slice_id}]", 'status = "open"']
     for k, v in role_pairs.items():
-        lines.append(f"{k} = {toml_str(str(v))}")
+        lines.append(f"{k} = {toml_str(v)}")
     lines.append('reason = "new_slice 초안"')
 
     return "\n".join(lines) + "\n", implementer
@@ -267,7 +278,7 @@ def main() -> int:
     textio.configure_stdio()
     ap = argparse.ArgumentParser(description="슬라이스 초안 생성 도구")
     ap.add_argument("--slice", required=True, help="슬라이스 ID")
-    ap.add_argument("--title", required=True, help="슬라이스 제목")
+    ap.add_argument("--title", required=True, help="일감 이름. 끝나면 사용자가 무엇을 할 수 있는지 25자 안팎의 쉬운 말로 적는다. 뜻이 분명해지거나 검색에 도움이 되는 기술 용어와 제품명은 살린다. 자세한 구현은 작업 지시서에 적는다 (예: 워크트리별로 진행 상황 보기)")
     ap.add_argument("--files", required=True, help="소스 파일 목록 (쉼표 구분)")
     ap.add_argument("--tests", required=True, help="테스트 파일 목록 (쉼표 구분)")
     ap.add_argument("--risk", required=True, help="위험도 (low|medium|high)")
@@ -318,16 +329,11 @@ def main() -> int:
         print("오류: --tests 가 비어 있습니다", file=sys.stderr)
         return 2
 
-    # --write 시 대상 파일 중복 검사 (덮어쓰기 금지)
+    # --write 시 대상 파일 경로
     wo_path = ROOT / "work_orders" / f"{args.slice}.md"
     cfg_draft_path = ROOT / "reports" / f"{args.slice}-config-draft.toml"
 
-    if args.write:
-        if wo_path.exists() or cfg_draft_path.exists():
-            print("오류: 대상 파일이 이미 존재합니다 (덮어쓰기 금지)", file=sys.stderr)
-            return 2
-
-    # 섹션 내용 생성
+    # 섹션 내용 생성 (implementer 배정 여부를 먼저 확인해야 --write 중복 검사 범위를 정할 수 있다)
     slices_sec = format_slices_section(
         slice_id=args.slice,
         title=args.title,
@@ -338,67 +344,110 @@ def main() -> int:
         omit_mutation_config=bool(args.omit_mutation_config),
     )
 
+    state_data: dict | None = None
     state_file = ROOT / "config" / "role-state.json"
     if state_file.is_file():
+        try:
+            parsed_state = json.loads(state_file.read_text(encoding="utf-8"))
+            if not isinstance(parsed_state, dict):
+                raise ValueError("role-state.json 최상위 구조가 객체가 아닙니다")
+            state_data = parsed_state
+        except Exception as err:
+            print(f"오류: 역할 상태 파일 읽기 실패: {err}", file=sys.stderr)
+            return 2
         import role_state
 
         chk = role_state.check(ROOT)
         if chk != 0:
             print("오류: 활성 역할 상태 정합성 검사 실패 (roles.py --check 확인 필요)", file=sys.stderr)
             return 2
+
+    asg_data: dict = {}
+    if ASSIGNMENTS.is_file():
         try:
-            state_data = json.loads(state_file.read_text(encoding="utf-8"))
-            defaults = state_data.get("default_assignments", {})
-            assign_sec, implementer = format_assignments_from_defaults(args.slice, defaults)
-        except Exception as err:
-            print(f"오류: 역할 상태 파일 읽기 실패: {err}", file=sys.stderr)
-            return 2
+            parsed_asg = tomllib.loads(ASSIGNMENTS.read_text(encoding="utf-8")).get("slice", {})
+            asg_data = parsed_asg if isinstance(parsed_asg, dict) else {}
+        except Exception:
+            asg_data = {}
+
+    target_asg = asg_data.get(args.slice)
+    if isinstance(target_asg, dict):
+        if "implementer" in target_asg:
+            raw_impl = target_asg.get("implementer")
+            if not isinstance(raw_impl, str) or not raw_impl.strip():
+                print(
+                    f"오류: config/assignments.toml 의 [slice.{args.slice}] implementer 값이 비어 있습니다 "
+                    f"(리드 직접 구현이면 implementer 키를 삭제하고, 위임이면 등록된 에이전트를 지정하세요)",
+                    file=sys.stderr,
+                )
+                return 2
+            implementer = raw_impl.strip()
+        else:
+            implementer = ""
+        assign_sec = f"# config/assignments.toml 에 이미 [slice.{args.slice}] 배정이 있습니다.\n"
+    elif state_data is not None:
+        defaults = state_data.get("default_assignments", {})
+        assign_sec, implementer = format_assignments_from_defaults(args.slice, defaults)
     else:
         sys.stderr.write("안내: 활성 역할 상태(config/role-state.json)가 아직 없어 기존 슬라이스 배정을 참고합니다 (roles.py --preset 으로 활성화 가능).\n")
-        asg_data: dict = {}
-        if ASSIGNMENTS.is_file():
-            try:
-                asg_data = tomllib.loads(ASSIGNMENTS.read_text(encoding="utf-8")).get("slice", {})
-            except Exception:
-                asg_data = {}
-
         last_slice = list(asg_data.values())[-1] if asg_data else None
         assign_sec, implementer = format_assignments_section(args.slice, last_slice)
 
-    pattern = harness_settings().get("base_tag", "{compact}-base")
-    compact = args.slice.lower().replace("-", "")
-    base_tag = pattern.format(compact=compact, wo=args.slice)
+    has_impl = bool(implementer.strip())
 
-    try:
-        wo_sec = format_work_order(
-            slice_id=args.slice,
-            title=args.title,
-            files=files_list,
-            tests=tests_list,
-            implementer=implementer,
-            base_tag=base_tag,
-            user_quote=args.user_quote,
-            decision_reason=args.decision_reason,
-        )
-    except (FileNotFoundError, ValueError) as err:
-        print(f"오류: {err}", file=sys.stderr)
-        return 2
+    # --write 시 대상 파일 중복 검사 (덮어쓰기 금지)
+    if args.write:
+        if has_impl:
+            if wo_path.exists() or cfg_draft_path.exists():
+                print("오류: 대상 파일이 이미 존재합니다 (덮어쓰기 금지)", file=sys.stderr)
+                return 2
+        else:
+            if cfg_draft_path.exists():
+                print("오류: 대상 파일이 이미 존재합니다 (덮어쓰기 금지)", file=sys.stderr)
+                return 2
 
     stdout_text = (
         f"### config/slices.toml\n{slices_sec}\n"
         f"### config/assignments.toml\n{assign_sec}\n"
-        f"### work_orders/{args.slice}.md\n{wo_sec}\n"
     )
+
+    wo_sec: str | None = None
+    if has_impl:
+        pattern = harness_settings().get("base_tag", "{compact}-base")
+        compact = args.slice.lower().replace("-", "")
+        base_tag = pattern.format(compact=compact, wo=args.slice)
+
+        try:
+            wo_sec = format_work_order(
+                slice_id=args.slice,
+                title=args.title,
+                files=files_list,
+                tests=tests_list,
+                implementer=implementer,
+                base_tag=base_tag,
+                user_quote=args.user_quote,
+                decision_reason=args.decision_reason,
+            )
+        except (FileNotFoundError, ValueError) as err:
+            print(f"오류: {err}", file=sys.stderr)
+            return 2
+        stdout_text += f"### work_orders/{args.slice}.md\n{wo_sec}\n"
+    else:
+        sys.stderr.write(
+            f"안내: implementer 배정이 없어 위임용 작업 지시서 초안(work_orders/{args.slice}.md)을 생성하지 않습니다 (리드 직접 구현).\n"
+        )
+
     sys.stdout.write(stdout_text)
 
     if args.write:
         draft_toml = make_config_draft(slices_sec, assign_sec)
 
-        wo_path.parent.mkdir(parents=True, exist_ok=True)
         cfg_draft_path.parent.mkdir(parents=True, exist_ok=True)
-
-        wo_path.write_text(wo_sec.strip() + "\n", encoding="utf-8", newline="\n")
         cfg_draft_path.write_text(draft_toml, encoding="utf-8", newline="\n")
+
+        if has_impl and wo_sec is not None:
+            wo_path.parent.mkdir(parents=True, exist_ok=True)
+            wo_path.write_text(wo_sec.strip() + "\n", encoding="utf-8", newline="\n")
 
     return 0
 

@@ -2,7 +2,7 @@
 
 A harness that checks coding-agent work through locked tests, out-of-session automated checks (quality gates), and session-separated reviews instead of self-reported results.
 
-Current version: `core-v0.7` · License: [MIT](LICENSE) · [한국어](README.md) · [Changelog](CHANGELOG.md)
+Current version: `core-v0.8` · License: [MIT](LICENSE) · [한국어](README.md) · [Changelog](CHANGELOG.md)
 
 [![Film preview: a robot climbs a cliff on a rope. A person decides the work, tests are locked, checks and a review follow, and a person merges](assets/preview.webp)](assets/film.mp4)
 
@@ -100,7 +100,7 @@ git push -u origin main
 
 ### Upgrading an Existing Project
 
-- Projects created with `core-v0.6` or earlier do not have `cli.py` yet. The first time, run `python harness/upgrade.py --remote upstream --ref core-v0.7 --dry-run` to preview the changes, then run it again without `--dry-run`.
+- Projects created with `core-v0.6` or earlier do not have `cli.py` yet. The first time, run `python harness/upgrade.py --remote upstream --ref core-v0.8 --dry-run` to preview the changes, then run it again without `--dry-run`.
 - After that, `python harness/cli.py upgrade` previews what would change and applies changes only when you pass `--apply`.
 
 ## 3. Daily Workflow
@@ -135,6 +135,10 @@ Quality gates (automated checks) run in order:
 </details>
 
 ## 5. Limitations
+
+> [!NOTE]
+> **Board quota monitor defaults**
+> `python harness/cli.py board` performs no credential reads and no outbound network requests by default; it only reads local Codex, Claude, and AGY session logs on this machine to count tokens (and display session titles/questions without showing chat bodies). Pass `--live-quota` (or set `HARNESS_BOARD_QUOTA_LIVE=1`) to opt in to live Claude/Gemini (AGY) quota lookups (restart required if a board is already running), or set `HARNESS_BOARD_QUOTA_DISABLE=1` to disable all quota reading. See [SECURITY.md](SECURITY.md) for details.
 
 > [!WARNING]
 > **Not a general-purpose security product or OS sandbox**

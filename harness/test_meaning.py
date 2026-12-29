@@ -20,7 +20,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, NamedTuple
 
 sys.dont_write_bytecode = True
 
@@ -1295,12 +1295,76 @@ def resolve_admission_base(
     )
 
 
+_HEX40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_S9_NO_PASS_RULE = (
+    "표에 실린 테스트 중 하나라도 근거를 확인하지 못했거나 인용이 무관하면 "
+    "`확인 필요` 또는 `수정` 으로 지적하고 `판정: PASS` 를 내지 마세요(`판정: REVISE`)."
+)
+
+
+def _norm_hex40(val: Any) -> str | None:
+    if not isinstance(val, str):
+        return None
+    s = val.strip().lower()
+    return s if _HEX40_RE.fullmatch(s) else None
+
+
+def is_post_g6_admission_report(report_doc: dict) -> tuple[bool, str]:
+    """사후 대조(--check-review)에 사용할 수 있는 G6 이후 입장 근거 포함 보고서인지 검증한다."""
+    if not isinstance(report_doc, dict):
+        return False, "게이트 보고서 최상위 구조가 JSON 객체가 아닙니다"
+    gates = report_doc.get("gates")
+    if isinstance(gates, list):
+        for g in gates:
+            if not isinstance(g, dict):
+                continue
+            if g.get("id") == "G6" or isinstance(g.get("mutation"), dict):
+                adm = g.get("admission")
+                if isinstance(adm, dict) and (
+                    adm.get("passed") is False or bool(adm.get("error"))
+                ):
+                    return False, "G6 입장 검사가 실패한 게이트 보고서는 사후 대조(--check-review)에 사용할 수 없습니다"
+    s9_top = report_doc.get("s9_review_input")
+    has_post_g6 = False
+    if isinstance(s9_top, dict):
+        if s9_top.get("mode") == "pre_g6":
+            return False, "G6 전 부분 판정 보고서(mode=pre_g6)는 사후 대조(--check-review)에 사용할 수 없습니다"
+        if isinstance(s9_top.get("exception_admitted_tests"), list):
+            has_post_g6 = True
+    if not has_post_g6 and isinstance(gates, list):
+        for g in gates:
+            if not isinstance(g, dict):
+                continue
+            if g.get("id") == "G6" or isinstance(g.get("mutation"), dict):
+                adm = g.get("admission")
+                if isinstance(adm, dict) and (
+                    isinstance(adm.get("exception_admitted"), list)
+                    or adm.get("skipped") is True
+                ):
+                    has_post_g6 = True
+                    break
+    if not has_post_g6:
+        return False, "G6 사후 입장 근거(exception_admitted 또는 skipped=true)가 없는 게이트 보고서는 사후 대조(--check-review)에 사용할 수 없습니다"
+    ev = report_doc.get("evidence")
+    if not isinstance(ev, dict):
+        return False, "게이트 보고서에 evidence 객체가 없어 사후 대조(--check-review)에 사용할 수 없습니다"
+    if _norm_hex40(ev.get("target_sha")) is None:
+        return False, "게이트 보고서 evidence.target_sha 가 40자리 커밋 해시가 아닙니다"
+    if ev.get("dirty") is not False:
+        return False, "dirty 상태에서 생성된 게이트 보고서는 사후 대조(--check-review)에 사용할 수 없습니다 (evidence.dirty != false)"
+    return True, ""
+
+
 def extract_exception_admitted_from_gate_report(report_doc: dict) -> list[dict]:
     """gate_report.json 에서 예외 사유(비변이 근거)로 통과한 테스트 목록을 꺼낸다."""
     if not isinstance(report_doc, dict):
         return []
     s9_top = report_doc.get("s9_review_input")
-    if isinstance(s9_top, dict) and isinstance(s9_top.get("exception_admitted_tests"), list):
+    if (
+        isinstance(s9_top, dict)
+        and s9_top.get("mode") != "pre_g6"
+        and isinstance(s9_top.get("exception_admitted_tests"), list)
+    ):
         return [x for x in s9_top["exception_admitted_tests"] if isinstance(x, dict)]
     for g in report_doc.get("gates", []) if isinstance(report_doc.get("gates"), list) else []:
         if isinstance(g, dict) and isinstance(g.get("admission"), dict):
@@ -1319,6 +1383,7 @@ def render_s9_exception_section(items: list[dict]) -> str:
         "",
         "아래 신규 테스트는 신규 검출 변이 0개 상태에서 문서 인용 예외 사유(`repro` · `boundary` · `independent`)로 게이트 입장을 통과했습니다.",
         "게이트는 인용된 문서 항목(`INC-#` · `D-##` · `DEF-##` · `spec.md` 경계 표)의 **실제 존재 여부만** 확인했으므로, S9 독립 품질 검토자는 각 테스트의 검증 내용과 인용 항목의 실질적 관련성(무관한 ID 차용 우회가 아닌지)을 판단하고 무관한 차용이면 `수정` 이상으로 지적하세요.",
+        _S9_NO_PASS_RULE,
         "",
         "| 테스트 | 추적 ID | 예외 사유 | 실재 확인된 문서 근거 | 작성자 설명 |",
         "|:---|:---|:---|:---|:---|",
@@ -1331,6 +1396,161 @@ def render_s9_exception_section(items: list[dict]) -> str:
         detail_s = str(it.get("basis_detail") or "").replace("|", "\\|").replace("\n", " ")
         lines.append(f"| `{tname}` | `{ids_s}` | `{basis_s}` | `{anchors_s}` | {detail_s} |")
     return "\n".join(lines) + "\n"
+
+
+def extract_pre_g6_new_tests_from_gate_report(report_doc: dict) -> tuple[list[dict], str]:
+    """G6 전(앞당긴 검토) gate_report.json 에서 잠금 전 기준 대비 새 테스트 목록과 기준 SHA 를 꺼낸다."""
+    if not isinstance(report_doc, dict):
+        return [], ""
+    s9_top = report_doc.get("s9_review_input")
+    if isinstance(s9_top, dict) and isinstance(s9_top.get("new_tests"), list) and s9_top["new_tests"]:
+        items = [x for x in s9_top["new_tests"] if isinstance(x, dict)]
+        if items:
+            return items, str(s9_top.get("admission_base") or "")
+    gates = report_doc.get("gates")
+    if not isinstance(gates, list):
+        return [], ""
+    has_g6 = any(
+        isinstance(g, dict) and (g.get("id") == "G6" or isinstance(g.get("mutation"), dict))
+        for g in gates
+    )
+    if has_g6:
+        return [], ""
+    for g in gates:
+        if not isinstance(g, dict):
+            continue
+        adm = g.get("admission")
+        if not isinstance(adm, dict):
+            continue
+        if adm.get("stage") == "GT" or g.get("id") == "GT":
+            raw_new = adm.get("new_tests")
+            if isinstance(raw_new, list) and raw_new:
+                items = [x for x in raw_new if isinstance(x, dict)]
+                if items:
+                    return items, str(adm.get("base_sha") or "")
+    return [], ""
+
+
+def render_s9_pre_g6_section(items: list[dict], *, admission_base: str = "") -> str:
+    """G6 전 앞당긴 S9 구현 검토자에게 전달할 신규 테스트 · 인용 근거 점검 표."""
+    if not items:
+        return ""
+    short_base = admission_base.strip()[:10] if isinstance(admission_base, str) and admission_base.strip() else ""
+    base_note = f" (기준 커밋 `{short_base}`)" if short_base else ""
+    lines = [
+        "## S9 검토 필수 확인 — 앞당긴 검토 신규 테스트 · 인용 근거 (G6 전)",
+        "",
+        f"G6 변이 검사 전 앞당긴 구현 검토 입력입니다. 잠금 전 기준{base_note} 대비 새 테스트 전부와 각 테스트가 인용한 근거입니다.",
+        "S9 독립 품질 검토자는 각 테스트의 검증 내용과 인용 근거(`FR-` · `INV-` · `INC-#` · `D-##` · `DEF-##` · `spec.md` 경계 표)의 실질적 관련성을 확인하고, 무관한 ID 차용 우회이면 `수정` 이상으로 지적하세요.",
+        _S9_NO_PASS_RULE,
+        "",
+        "| 테스트 | 추적 ID | 선언 근거 | 실재 확인된 문서 근거 | 작성자 설명 |",
+        "|:---|:---|:---|:---|:---|",
+    ]
+    for it in items:
+        tname = str(it.get("test") or "").replace("|", "\\|").replace("\n", " ")
+        ids_s = ", ".join(str(x) for x in (it.get("ids") or [])) or "-"
+        raw_basis = it.get("basis")
+        basis_s = str(raw_basis).strip().replace("|", "\\|").replace("\n", " ") if raw_basis is not None and str(raw_basis).strip() else "-"
+        anchors_s = ", ".join(str(x) for x in (it.get("anchors") or [])) or "-"
+        anchors_s = anchors_s.replace("|", "\\|").replace("\n", " ")
+        detail_s = str(it.get("basis_detail") or "").replace("|", "\\|").replace("\n", " ")
+        lines.append(f"| `{tname}` | `{ids_s}` | `{basis_s}` | `{anchors_s}` | {detail_s} |")
+    return "\n".join(lines) + "\n"
+
+
+def check_s9_review_statuses(
+    exception_items: list[dict],
+    status_entries: list[tuple[str, dict]],
+    *,
+    target_sha: str,
+) -> dict:
+    """검토 상태 파일(.status.json)들의 신뢰도와 S9 전달 목록 합집합으로 G6 예외 입장 테스트 커버리지를 검증한다."""
+    want_sha = _norm_hex40(target_sha) or ""
+    rejected_statuses: list[dict[str, Any]] = []
+    delivered_set: set[str] = set()
+
+    for path_str, st in status_entries:
+        reasons: list[str] = []
+        if st.get("valid") is not True:
+            msg = "유효하지 않은 실행 (valid != true)"
+            fb = st.get("fallback_next")
+            if isinstance(fb, dict) and isinstance(fb.get("out"), str) and fb["out"].strip():
+                msg += f" — 대체 실행 상태를 확인하세요: {fb['out'].strip()}.status.json"
+            reasons.append(msg)
+        if st.get("verdict") != "PASS":
+            reasons.append(f"판정이 PASS 가 아님 (verdict={st.get('verdict')!r})")
+        if st.get("fresh_session") is not True:
+            reasons.append("새 독립 세션이 아님 (fresh_session != true)")
+        if bool(st.get("changed")):
+            reasons.append("검토 중 작업 폴더 변경 감지 (changed 비어 있지 않음)")
+        if bool(st.get("doc_audit")):
+            reasons.append("문서 감사 실행은 S9 구현 검토로 인정되지 않음 (doc_audit)")
+        if st.get("scope") == "tests":
+            reasons.append("테스트 검토(scope=tests)는 S9 구현 검토로 인정되지 않음")
+        if st.get("head_dirty") is not False:
+            reasons.append(f"검토 시점 작업 트리가 깨끗하지 않거나 미확인 (head_dirty={st.get('head_dirty')!r})")
+        raw_head_sha = st.get("head_sha")
+        norm_head_sha = _norm_hex40(raw_head_sha)
+        if not want_sha or norm_head_sha is None:
+            reasons.append(f"검토 시점 head_sha 가 40자리 16진수가 아님 ({raw_head_sha!r})")
+        elif norm_head_sha != want_sha:
+            reasons.append(f"커밋 불일치 (head_sha={norm_head_sha[:10]} != target_sha={want_sha[:10]})")
+
+        if "s9_delivered_tests" not in st:
+            reasons.append("s9_delivered_tests 필드가 없음 (review_run.py 최신 실행 상태 파일 필요)")
+        elif not _is_str_list(st.get("s9_delivered_tests")):
+            reasons.append("s9_delivered_tests 는 문자열 배열이어야 함")
+        else:
+            delivered_raw = st["s9_delivered_tests"]
+            if delivered_raw:
+                d_mode = st.get("s9_delivered_mode")
+                if d_mode not in ("pre_g6", "post_g6"):
+                    reasons.append(f"s9_delivered_mode 가 pre_g6/post_g6 가 아님 ({d_mode!r})")
+                raw_gate_sha = st.get("s9_gate_target_sha")
+                norm_gate_sha = _norm_hex40(raw_gate_sha)
+                if not want_sha or norm_gate_sha is None:
+                    reasons.append(f"s9_gate_target_sha 가 40자리 16진수가 아님 ({raw_gate_sha!r})")
+                elif norm_gate_sha != want_sha:
+                    reasons.append(
+                        f"첨부 게이트 보고서 커밋 불일치 (s9_gate_target_sha={norm_gate_sha[:10]} != target_sha={want_sha[:10]})"
+                    )
+                if st.get("s9_gate_dirty") is not False:
+                    reasons.append(
+                        "첨부된 게이트 보고서 생성 시 작업 트리가 깨끗하지 않았거나 dirty 증거가 없습니다 "
+                        f"(s9_gate_dirty={st.get('s9_gate_dirty')!r})"
+                    )
+
+        if reasons:
+            rejected_statuses.append({"path": path_str, "reasons": reasons})
+            continue
+        for raw_t in st["s9_delivered_tests"]:
+            canon = _norm_nodeid_base(raw_t)
+            if canon and "::" in canon:
+                delivered_set.add(canon)
+
+    confirmed: list[dict] = []
+    missing: list[dict] = []
+    for item in exception_items:
+        if not isinstance(item, dict):
+            continue
+        canon = _norm_nodeid_base(str(item.get("test") or ""))
+        if canon and "::" in canon and canon in delivered_set:
+            confirmed.append(item)
+        else:
+            missing.append(item)
+
+    return {
+        "ok": (not rejected_statuses) and (not missing),
+        "target_sha": want_sha,
+        "checked_statuses": [p for p, _ in status_entries],
+        "rejected_statuses": rejected_statuses,
+        "exception_admitted_tests": list(exception_items),
+        "delivered_tests": sorted(delivered_set),
+        "confirmed_tests": confirmed,
+        "missing_tests": missing,
+        "missing_markdown": render_s9_exception_section(missing),
+    }
 
 
 def _parse_explicit_bases(scope_text: str) -> list[tuple[str | None, str, str]]:
@@ -1495,45 +1715,58 @@ def check_admission_base_already_contains_tests(
     return True, last_commit
 
 
-def check_admission(
-    root: Path,
-    base_rev: str,
-    report_path: Path | None = None,
-    *,
-    require_basis: bool = True,
-    test_scope: Iterable[str] | None = None,
-) -> tuple[int, dict, str]:
+class _AdmissionDefs(NamedTuple):
+    has_specs: bool
+    defined_req: set[str]
+    has_pi: bool
+    defined_pi: set[str]
+    defined_inc: set[str]
+    defined_dec: set[str]
+    defined_def: set[str]
+    spec_boundary_anchors: list[str]
+
+
+class _AdmissionIdPatterns(NamedTuple):
+    req_rx: re.Pattern[str]
+    pi_rx: re.Pattern[str]
+    inv_rx: re.Pattern[str]
+    inc_rx: re.Pattern[str]
+    dec_rx: re.Pattern[str]
+    def_rx: re.Pattern[str]
+
+
+class _CitedIds(NamedTuple):
+    cited_ids: list[str]
+    incs: list[str]
+    decs: list[str]
+    defs: list[str]
+    undef_refs: list[str]
+
+
+def _validate_base_rev(root: Path, base_rev: str) -> tuple[str | None, str | None]:
     clean_rev = (base_rev or "").strip()
     if not clean_rev or clean_rev.startswith("-"):
-        msg = f"오류: 기준 커밋 인자가 올바르지 않습니다: {base_rev!r}"
-        return 2, {"error": msg}, msg
-
+        return None, f"오류: 기준 커밋 인자가 올바르지 않습니다: {base_rev!r}"
     r_rev = _run_git(root, "rev-parse", "--verify", f"{clean_rev}^{{commit}}")
     if r_rev.returncode != 0:
-        msg = f"오류: 기준 커밋을 찾을 수 없습니다: {clean_rev}"
-        return 2, {"error": msg}, msg
-    base_sha = r_rev.stdout.strip()
+        return None, f"오류: 기준 커밋을 찾을 수 없습니다: {clean_rev}"
+    return r_rev.stdout.strip(), None
 
-    report_doc: dict | None = None
-    if report_path is not None:
-        if not report_path.is_file():
-            msg = f"오류: 변이 보고서 파일이 없습니다: {report_path}"
-            return 2, {"error": msg}, msg
-        try:
-            loaded = json.loads(report_path.read_text(encoding="utf-8"))
-        except Exception as exc:
-            msg = f"오류: 변이 보고서를 읽을 수 없습니다 ({report_path}): {exc}"
-            return 2, {"error": msg}, msg
-        rep_err = validate_mutation_report(loaded, require_mutants=False)
-        if rep_err:
-            msg = f"오류: 변이 보고서 형식이 올바르지 않습니다 ({report_path}): {rep_err}"
-            return 2, {"error": msg}, msg
-        report_doc = loaded
 
-    gt = _load_gate_traceability_cfg(root)
-    test_globs = _resolve_test_globs(root)
-    ids_cfg = {**DEFAULT_IDS, "incident": DEFAULT_INCIDENT_ID, **(gt.get("ids") if isinstance(gt.get("ids"), dict) else {})}
+def _load_admission_report(report_path: Path) -> tuple[dict | None, str | None]:
+    if not report_path.is_file():
+        return None, f"오류: 변이 보고서 파일이 없습니다: {report_path}"
+    try:
+        loaded = json.loads(report_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return None, f"오류: 변이 보고서를 읽을 수 없습니다 ({report_path}): {exc}"
+    rep_err = validate_mutation_report(loaded, require_mutants=False)
+    if rep_err:
+        return None, f"오류: 변이 보고서 형식이 올바르지 않습니다 ({report_path}): {rep_err}"
+    return loaded, None
 
+
+def _collect_admission_defs(root: Path, gt: dict) -> _AdmissionDefs:
     req_globs = gt.get("requirements") if isinstance(gt.get("requirements"), list) else ["specs/*/spec.md"]
     pi_globs = gt.get("product_invariants") if isinstance(gt.get("product_invariants"), list) else ["docs/PRODUCT.md"]
     inc_globs = (
@@ -1570,14 +1803,64 @@ def check_admission(
         gt.get("default_definition", DEFAULT_DEFAULTS_DEF),
     )
     spec_boundary_anchors = _collect_spec_boundary_tables(root, [str(x) for x in req_globs])
+    return _AdmissionDefs(
+        has_specs=has_specs,
+        defined_req=defined_req,
+        has_pi=has_pi,
+        defined_pi=defined_pi,
+        defined_inc=defined_inc,
+        defined_dec=defined_dec,
+        defined_def=defined_def,
+        spec_boundary_anchors=spec_boundary_anchors,
+    )
 
-    adapter = _load_repo_adapter(root)
-    extract_fns = getattr(adapter, "extract_test_functions", None)
-    if not callable(extract_fns):
-        msg = "오류: 어댑터가 extract_test_functions 를 지원하지 않습니다"
-        return 2, {"error": msg}, msg
 
-    parsed_scope = _parse_test_scope(test_scope)
+def _read_test_snapshots(root: Path, rel: str) -> list[tuple[str, str]]:
+    snapshots: list[tuple[str, str]] = []
+    fpath = root / rel
+    wt_src: str | None = None
+    if fpath.is_file():
+        wt_src = fpath.read_text(encoding="utf-8", errors="replace")
+        snapshots.append((rel, wt_src))
+
+    # 스테이지 인덱스(:0:<rel>)도 함께 검사한다 — git add 뒤 작업 트리만 원복한 우회 방지 (r1 F04)
+    if _run_git(root, "cat-file", "-e", f":0:{rel}").returncode == 0:
+        r_idx = _run_git(root, "show", f":0:{rel}")
+        if r_idx.returncode == 0 and r_idx.stdout != wt_src:
+            label_rel = rel if wt_src is None else f"{rel} (staged)"
+            snapshots.append((label_rel, r_idx.stdout))
+    return snapshots
+
+
+def _load_base_test_qualnames(
+    root: Path,
+    base_sha: str,
+    rel: str,
+    rename_origin: dict[str, str],
+    extract_fns,
+) -> set[str]:
+    base_quals: set[str] = set()
+    base_lookup_rel = rel
+    if _run_git(root, "cat-file", "-e", f"{base_sha}:{base_lookup_rel}").returncode != 0:
+        orig_rel = rename_origin.get(rel)
+        if orig_rel and _run_git(root, "cat-file", "-e", f"{base_sha}:{orig_rel}").returncode == 0:
+            base_lookup_rel = orig_rel
+    if _run_git(root, "cat-file", "-e", f"{base_sha}:{base_lookup_rel}").returncode == 0:
+        r_show = _run_git(root, "show", f"{base_sha}:{base_lookup_rel}")
+        if r_show.returncode == 0:
+            base_list, base_err = extract_fns(r_show.stdout, base_lookup_rel)
+            if base_err is None:
+                base_quals = {str(item["qualname"]) for item in base_list}
+    return base_quals
+
+
+def _collect_new_tests(
+    root: Path,
+    base_sha: str,
+    test_globs: list[str],
+    parsed_scope: list[tuple[str, str | None]],
+    extract_fns,
+) -> tuple[list[dict], list[dict]]:
     all_changed, rename_origin = _changed_files_and_renames(root, base_sha)
     changed_rel = [
         rel
@@ -1590,35 +1873,11 @@ def check_admission(
     seen_fn_keys: set[tuple[str, str]] = set()
 
     for rel in changed_rel:
-        snapshots: list[tuple[str, str]] = []
-        fpath = root / rel
-        wt_src: str | None = None
-        if fpath.is_file():
-            wt_src = fpath.read_text(encoding="utf-8", errors="replace")
-            snapshots.append((rel, wt_src))
-
-        # 스테이지 인덱스(:0:<rel>)도 함께 검사한다 — git add 뒤 작업 트리만 원복한 우회 방지 (r1 F04)
-        if _run_git(root, "cat-file", "-e", f":0:{rel}").returncode == 0:
-            r_idx = _run_git(root, "show", f":0:{rel}")
-            if r_idx.returncode == 0 and r_idx.stdout != wt_src:
-                label_rel = rel if wt_src is None else f"{rel} (staged)"
-                snapshots.append((label_rel, r_idx.stdout))
-
+        snapshots = _read_test_snapshots(root, rel)
         if not snapshots:
             continue
 
-        base_quals: set[str] = set()
-        base_lookup_rel = rel
-        if _run_git(root, "cat-file", "-e", f"{base_sha}:{base_lookup_rel}").returncode != 0:
-            orig_rel = rename_origin.get(rel)
-            if orig_rel and _run_git(root, "cat-file", "-e", f"{base_sha}:{orig_rel}").returncode == 0:
-                base_lookup_rel = orig_rel
-        if _run_git(root, "cat-file", "-e", f"{base_sha}:{base_lookup_rel}").returncode == 0:
-            r_show = _run_git(root, "show", f"{base_sha}:{base_lookup_rel}")
-            if r_show.returncode == 0:
-                base_list, base_err = extract_fns(r_show.stdout, base_lookup_rel)
-                if base_err is None:
-                    base_quals = {str(item["qualname"]) for item in base_list}
+        base_quals = _load_base_test_qualnames(root, base_sha, rel, rename_origin, extract_fns)
 
         for snap_label, src_text in snapshots:
             cur_list, parse_err = extract_fns(src_text, rel)
@@ -1635,32 +1894,41 @@ def check_admission(
                         continue
                     seen_fn_keys.add(dedup_k)
                     display_nid = f"{snap_label}::{qual}" if snap_label != rel else str(fn["nodeid"])
-                    new_fns.append({**fn, "file": rel, "canonical_nodeid": str(fn["nodeid"]), "display_nodeid": display_nid})
+                    new_fns.append(
+                        {**fn, "file": rel, "canonical_nodeid": str(fn["nodeid"]), "display_nodeid": display_nid}
+                    )
+    return new_fns, violations
 
-    all_new_nodeids = {_norm_nodeid_base(str(fn["canonical_nodeid"])) for fn in new_fns}
-    old_detected: set[str] = set()
+
+def _collect_report_detections(
+    report_doc: dict,
+    report_path: Path | None,
+    all_new_nodeids: set[str],
+) -> tuple[dict[str, set[str]], set[str], dict | None]:
+    if report_doc.get("mode") == "admission_focus":
+        covered_focus = {_norm_nodeid_base(str(x)) for x in (report_doc.get("focus_new_tests") or []) if x}
+        uncovered_new = sorted(all_new_nodeids - covered_focus)
+        if uncovered_new:
+            msg = (
+                f"오류: 입장 단축 변이 보고서({report_path})의 측정 범위(focus_new_tests) 밖 신규 테스트가 있습니다: "
+                f"{', '.join(uncovered_new)} — 해당 --base 로 G6 를 다시 실행하거나 --per-test-mutation 전체 보고서를 사용하세요"
+            )
+            return {}, set(), {"error": msg, "uncovered_new_tests": uncovered_new}
+    excluded_set = {str(x) for x in (report_doc.get("excluded_mutants") or [])}
     detected_by_nodeid: dict[str, set[str]] = {nid: set() for nid in all_new_nodeids}
+    old_detected: set[str] = set()
+    rep_tests = report_doc.get("tests", {})
+    for rk, rinfo in rep_tests.items():
+        base_nid = _norm_nodeid_base(rk)
+        dets = {m for m in (rinfo.get("detected") or []) if m not in excluded_set}
+        if base_nid in all_new_nodeids:
+            detected_by_nodeid[base_nid].update(dets)
+        else:
+            old_detected.update(dets)
+    return detected_by_nodeid, old_detected, None
 
-    if report_doc is not None:
-        if report_doc.get("mode") == "admission_focus":
-            covered_focus = {_norm_nodeid_base(str(x)) for x in (report_doc.get("focus_new_tests") or []) if x}
-            uncovered_new = sorted(all_new_nodeids - covered_focus)
-            if uncovered_new:
-                msg = (
-                    f"오류: 입장 단축 변이 보고서({report_path})의 측정 범위(focus_new_tests) 밖 신규 테스트가 있습니다: "
-                    f"{', '.join(uncovered_new)} — 해당 --base 로 G6 를 다시 실행하거나 --per-test-mutation 전체 보고서를 사용하세요"
-                )
-                return 2, {"error": msg, "uncovered_new_tests": uncovered_new}, msg
-        excluded_set = {str(x) for x in (report_doc.get("excluded_mutants") or [])}
-        rep_tests = report_doc.get("tests", {})
-        for rk, rinfo in rep_tests.items():
-            base_nid = _norm_nodeid_base(rk)
-            dets = {m for m in (rinfo.get("detected") or []) if m not in excluded_set}
-            if base_nid in all_new_nodeids:
-                detected_by_nodeid[base_nid].update(dets)
-            else:
-                old_detected.update(dets)
 
+def _compile_admission_id_patterns(ids_cfg: dict) -> _AdmissionIdPatterns:
     req_rx = re.compile(rf"\b({ids_cfg['requirement']})\b")
     pi_rx = re.compile(rf"\b({ids_cfg['product_invariant']})\b")
     inv_rx = re.compile(rf"\b({ids_cfg['invariant']})\b")
@@ -1668,167 +1936,185 @@ def check_admission(
     dec_pat = ids_cfg.get("decision", r"D-\d+")
     dec_rx = re.compile(rf"\b({dec_pat})\b")
     def_rx = re.compile(r"\b(DEF-\d+)\b")
+    return _AdmissionIdPatterns(req_rx, pi_rx, inv_rx, inc_rx, dec_rx, def_rx)
 
-    admitted_out: list[dict] = []
 
-    for fn in new_fns:
-        canon_nid = _norm_nodeid_base(str(fn["canonical_nodeid"]))
-        nid = str(fn["display_nodeid"])
-        stext = str(fn.get("scope_text", ""))
+def _check_cited_ids(
+    nid: str,
+    stext: str,
+    defs: _AdmissionDefs,
+    patterns: _AdmissionIdPatterns,
+) -> tuple[_CitedIds, list[dict]]:
+    reqs = sorted(set(patterns.req_rx.findall(stext)))
+    pis = sorted(set(patterns.pi_rx.findall(stext)))
+    invs = sorted(set(patterns.inv_rx.findall(stext)) - set(pis))
+    incs = sorted(set(patterns.inc_rx.findall(stext)))
+    decs = sorted(set(patterns.dec_rx.findall(stext)))
+    def_ids = sorted(set(patterns.def_rx.findall(stext)))
+    cited_ids = reqs + invs + pis + incs
 
-        reqs = sorted(set(req_rx.findall(stext)))
-        pis = sorted(set(pi_rx.findall(stext)))
-        invs = sorted(set(inv_rx.findall(stext)) - set(pis))
-        incs = sorted(set(inc_rx.findall(stext)))
-        decs = sorted(set(dec_rx.findall(stext)))
-        defs = sorted(set(def_rx.findall(stext)))
-        cited_ids = reqs + invs + pis + incs
-
-        if not cited_ids:
-            violations.append(
-                {
-                    "kind": "missing_id",
-                    "test": nid,
-                    "detail": f"{nid}: 새 테스트에 요구(FR-) · 불변식(INV-/INV-G) · 사고(INC-) ID 중 하나가 필요합니다",
-                }
-            )
-        else:
-            undef: list[str] = []
-            if has_specs:
-                undef.extend(x for x in reqs if x not in defined_req)
-                undef.extend(x for x in invs if x not in defined_req)
-            if has_pi:
-                undef.extend(x for x in pis if x not in defined_pi)
-            # 2-A 추가 (1): 인용한 INC-# 는 사고 문서가 없어도 형식만으로 통과시키지 않고 실제 정의를 확인한다
-            undef.extend(x for x in incs if x not in defined_inc)
-            if undef:
-                violations.append(
-                    {
-                        "kind": "undefined_id",
-                        "test": nid,
-                        "ids": undef,
-                        "detail": f"{nid}: 명세 · 기록에 실제로 정의되지 않은 ID 인용: {', '.join(undef)}",
-                    }
-                )
-
-        # 2-A 추가 (1): 인용한 D-## / DEF-## 도 실제 문서 존재 여부를 확인한다(형식만 맞는 가짜 인용 불통과)
-        undef_refs: list[str] = [x for x in decs if x not in defined_dec] + [x for x in defs if x not in defined_def]
-        if undef_refs:
-            violations.append(
-                {
-                    "kind": "unverified_basis_ref",
-                    "test": nid,
-                    "ids": undef_refs,
-                    "detail": f"{nid}: 실제 문서(decisions.md · DEFAULTS.md)에 정의되지 않은 인용: {', '.join(undef_refs)}",
-                }
-            )
-
-        novel_mutants = sorted(detected_by_nodeid.get(canon_nid, set()) - old_detected) if report_doc is not None else []
-        explicit_bases = _parse_explicit_bases(stext)
-        resolved_basis: str | None = None
-        resolved_detail = ""
-        resolved_anchors: list[str] = []
-
-        # 유효한 근거 후보들을 먼저 수집한다 (여러 근거 병기 시 하나 이상 충족되면 인정, r1 F06)
-        valid_candidates: list[tuple[str, str, list[str]]] = []
-        invalid_tags: list[str] = []
-        empty_detail_tags: list[str] = []
-        basis_anchor_errors: list[str] = []
-        unproven_mutant = False
-        unproven_no_report = False
-
-        if report_doc is not None and novel_mutants:
-            valid_candidates.append(("mutant", f"신규 변이 {len(novel_mutants)}개 검출", list(novel_mutants)))
-
-        valid_incs = [x for x in incs if x in defined_inc]
-        valid_decs = [x for x in decs if x in defined_dec]
-        valid_defs = [x for x in defs if x in defined_def]
-
-        for b_kind, b_detail, raw_b in explicit_bases:
-            if b_kind is None:
-                invalid_tags.append(raw_b)
-            elif b_kind == "mutant":
-                # 맹검 r1 F02: --report 가 없을 때 주석만으로 mutant 근거를 인정하지 않는다 (단 GT require_basis=False 단계에서는 G6 까지 유예)
-                if report_doc is not None:
-                    if not novel_mutants:
-                        unproven_mutant = True
-                elif require_basis:
-                    unproven_mutant = True
-                    unproven_no_report = True
-            elif not b_detail:
-                empty_detail_tags.append(b_kind)
-            elif b_kind == "repro":
-                if not valid_incs or undef_refs or any(x not in defined_inc for x in incs):
-                    basis_anchor_errors.append(
-                        f"{nid}: repro 입장 근거는 실제 사고 기록 문서에 정의된 INC-# 인용이 필요합니다"
-                    )
-                else:
-                    valid_candidates.append(("repro", b_detail, list(valid_incs)))
-            elif b_kind == "boundary":
-                b_anchors = [*valid_decs, *valid_defs, *spec_boundary_anchors]
-                if undef_refs or not b_anchors:
-                    basis_anchor_errors.append(
-                        f"{nid}: boundary 입장 근거는 실제 존재하는 spec.md 경계 표(Boundary tables) 또는 정의된 D-## / DEF-## 인용이 필요합니다"
-                    )
-                else:
-                    valid_candidates.append(("boundary", b_detail, b_anchors))
-            elif b_kind == "independent":
-                if undef_refs or any(x not in defined_inc for x in incs):
-                    basis_anchor_errors.append(
-                        f"{nid}: independent 입장 근거에 인용된 문서 ID 가 실제 존재하지 않습니다"
-                    )
-                else:
-                    ind_anchors = [*valid_decs, *valid_defs, *valid_incs] or [f"target:{b_detail[:80]}"]
-                    valid_candidates.append(("independent", b_detail, ind_anchors))
-
-        if invalid_tags:
-            for raw_b in invalid_tags:
-                violations.append({"kind": "invalid_basis", "test": nid, "detail": f"{nid}: 알 수 없는 입장 근거 표기: {raw_b}"})
-        if empty_detail_tags:
-            for bk in empty_detail_tags:
-                violations.append(
-                    {
-                        "kind": "missing_basis_detail",
-                        "test": nid,
-                        "detail": f"{nid}: 입장 근거 '{bk}' 뒤에 구체 설명이 필요합니다",
-                    }
-                )
-
-        if valid_candidates and not invalid_tags and not empty_detail_tags and not undef_refs:
-            resolved_basis, resolved_detail, resolved_anchors = valid_candidates[0]
-        elif not valid_candidates and not invalid_tags and not empty_detail_tags:
-            if basis_anchor_errors:
-                for b_err in basis_anchor_errors:
-                    if not undef_refs and not any(v.get("test") == nid and v.get("kind") == "undefined_id" for v in violations):
-                        violations.append({"kind": "unverified_basis_ref", "test": nid, "detail": b_err})
-            elif require_basis:
-                if unproven_mutant:
-                    msg_mut = (
-                        f"{nid}: mutant 입장 근거는 주석만으로 인정되지 않으며 변이 보고서(--report)의 신규 변이 검출 증명이 필요합니다"
-                        if unproven_no_report
-                        else f"{nid}: mutant 입장 근거를 적었으나 변이 보고서에서 기존 테스트가 못 잡는 신규 변이가 0개입니다"
-                    )
-                    violations.append({"kind": "mutant_not_proven", "test": nid, "detail": msg_mut})
-                else:
-                    violations.append(
-                        {
-                            "kind": "missing_basis",
-                            "test": nid,
-                            "detail": f"{nid}: 신규 검출 변이가 없으며 실재 문서에 연결된 입장 근거(repro · boundary · independent) 표기도 없습니다",
-                        }
-                    )
-
-        admitted_out.append(
+    id_violations: list[dict] = []
+    if not cited_ids:
+        id_violations.append(
             {
+                "kind": "missing_id",
                 "test": nid,
-                "ids": cited_ids,
-                "basis": resolved_basis,
-                "basis_detail": resolved_detail,
-                "anchors": resolved_anchors,
-                "novel_mutants": novel_mutants,
+                "detail": f"{nid}: 새 테스트에 요구(FR-) · 불변식(INV-/INV-G) · 사고(INC-) ID 중 하나가 필요합니다",
             }
         )
+    else:
+        undef: list[str] = []
+        if defs.has_specs:
+            undef.extend(x for x in reqs if x not in defs.defined_req)
+            undef.extend(x for x in invs if x not in defs.defined_req)
+        if defs.has_pi:
+            undef.extend(x for x in pis if x not in defs.defined_pi)
+        # 2-A 추가 (1): 인용한 INC-# 는 사고 문서가 없어도 형식만으로 통과시키지 않고 실제 정의를 확인한다
+        undef.extend(x for x in incs if x not in defs.defined_inc)
+        if undef:
+            id_violations.append(
+                {
+                    "kind": "undefined_id",
+                    "test": nid,
+                    "ids": undef,
+                    "detail": f"{nid}: 명세 · 기록에 실제로 정의되지 않은 ID 인용: {', '.join(undef)}",
+                }
+            )
 
+    # 2-A 추가 (1): 인용한 D-## / DEF-## 도 실제 문서 존재 여부를 확인한다(형식만 맞는 가짜 인용 불통과)
+    undef_refs: list[str] = [x for x in decs if x not in defs.defined_dec] + [
+        x for x in def_ids if x not in defs.defined_def
+    ]
+    if undef_refs:
+        id_violations.append(
+            {
+                "kind": "unverified_basis_ref",
+                "test": nid,
+                "ids": undef_refs,
+                "detail": f"{nid}: 실제 문서(decisions.md · DEFAULTS.md)에 정의되지 않은 인용: {', '.join(undef_refs)}",
+            }
+        )
+    return _CitedIds(cited_ids, incs, decs, def_ids, undef_refs), id_violations
+
+
+def _resolve_admission_basis(
+    nid: str,
+    stext: str,
+    cited: _CitedIds,
+    defs: _AdmissionDefs,
+    novel_mutants: list[str],
+    *,
+    has_report: bool,
+    require_basis: bool,
+    prior_violations: list[dict],
+) -> tuple[str | None, str, list[str], list[dict]]:
+    explicit_bases = _parse_explicit_bases(stext)
+    resolved_basis: str | None = None
+    resolved_detail = ""
+    resolved_anchors: list[str] = []
+
+    # 유효한 근거 후보들을 먼저 수집한다 (여러 근거 병기 시 하나 이상 충족되면 인정, r1 F06)
+    valid_candidates: list[tuple[str, str, list[str]]] = []
+    invalid_tags: list[str] = []
+    empty_detail_tags: list[str] = []
+    basis_anchor_errors: list[str] = []
+    unproven_mutant = False
+    unproven_no_report = False
+
+    if has_report and novel_mutants:
+        valid_candidates.append(("mutant", f"신규 변이 {len(novel_mutants)}개 검출", list(novel_mutants)))
+
+    valid_incs = [x for x in cited.incs if x in defs.defined_inc]
+    valid_decs = [x for x in cited.decs if x in defs.defined_dec]
+    valid_defs = [x for x in cited.defs if x in defs.defined_def]
+
+    for b_kind, b_detail, raw_b in explicit_bases:
+        if b_kind is None:
+            invalid_tags.append(raw_b)
+        elif b_kind == "mutant":
+            # 맹검 r1 F02: --report 가 없을 때 주석만으로 mutant 근거를 인정하지 않는다 (단 GT require_basis=False 단계에서는 G6 까지 유예)
+            if has_report:
+                if not novel_mutants:
+                    unproven_mutant = True
+            elif require_basis:
+                unproven_mutant = True
+                unproven_no_report = True
+        elif not b_detail:
+            empty_detail_tags.append(b_kind)
+        elif b_kind == "repro":
+            if not valid_incs or cited.undef_refs or any(x not in defs.defined_inc for x in cited.incs):
+                basis_anchor_errors.append(
+                    f"{nid}: repro 입장 근거는 실제 사고 기록 문서에 정의된 INC-# 인용이 필요합니다"
+                )
+            else:
+                valid_candidates.append(("repro", b_detail, list(valid_incs)))
+        elif b_kind == "boundary":
+            b_anchors = [*valid_decs, *valid_defs, *defs.spec_boundary_anchors]
+            if cited.undef_refs or not b_anchors:
+                basis_anchor_errors.append(
+                    f"{nid}: boundary 입장 근거는 실제 존재하는 spec.md 경계 표(Boundary tables) 또는 정의된 D-## / DEF-## 인용이 필요합니다"
+                )
+            else:
+                valid_candidates.append(("boundary", b_detail, b_anchors))
+        elif b_kind == "independent":
+            if cited.undef_refs or any(x not in defs.defined_inc for x in cited.incs):
+                basis_anchor_errors.append(
+                    f"{nid}: independent 입장 근거에 인용된 문서 ID 가 실제 존재하지 않습니다"
+                )
+            else:
+                ind_anchors = [*valid_decs, *valid_defs, *valid_incs] or [f"target:{b_detail[:80]}"]
+                valid_candidates.append(("independent", b_detail, ind_anchors))
+
+    basis_violations: list[dict] = []
+    if invalid_tags:
+        for raw_b in invalid_tags:
+            basis_violations.append({"kind": "invalid_basis", "test": nid, "detail": f"{nid}: 알 수 없는 입장 근거 표기: {raw_b}"})
+    if empty_detail_tags:
+        for bk in empty_detail_tags:
+            basis_violations.append(
+                {
+                    "kind": "missing_basis_detail",
+                    "test": nid,
+                    "detail": f"{nid}: 입장 근거 '{bk}' 뒤에 구체 설명이 필요합니다",
+                }
+            )
+
+    if valid_candidates and not invalid_tags and not empty_detail_tags and not cited.undef_refs:
+        resolved_basis, resolved_detail, resolved_anchors = valid_candidates[0]
+    elif not valid_candidates and not invalid_tags and not empty_detail_tags:
+        if basis_anchor_errors:
+            for b_err in basis_anchor_errors:
+                if not cited.undef_refs and not any(
+                    v.get("test") == nid and v.get("kind") == "undefined_id" for v in prior_violations
+                ):
+                    basis_violations.append({"kind": "unverified_basis_ref", "test": nid, "detail": b_err})
+        elif require_basis:
+            if unproven_mutant:
+                msg_mut = (
+                    f"{nid}: mutant 입장 근거는 주석만으로 인정되지 않으며 변이 보고서(--report)의 신규 변이 검출 증명이 필요합니다"
+                    if unproven_no_report
+                    else f"{nid}: mutant 입장 근거를 적었으나 변이 보고서에서 기존 테스트가 못 잡는 신규 변이가 0개입니다"
+                )
+                basis_violations.append({"kind": "mutant_not_proven", "test": nid, "detail": msg_mut})
+            else:
+                basis_violations.append(
+                    {
+                        "kind": "missing_basis",
+                        "test": nid,
+                        "detail": f"{nid}: 신규 검출 변이가 없으며 실재 문서에 연결된 입장 근거(repro · boundary · independent) 표기도 없습니다",
+                    }
+                )
+    return resolved_basis, resolved_detail, resolved_anchors, basis_violations
+
+
+def _build_admission_result(
+    base_sha: str,
+    report_path: Path | None,
+    require_basis: bool,
+    all_new_nodeids: set[str],
+    admitted_out: list[dict],
+    violations: list[dict],
+) -> tuple[int, dict, str]:
     exception_admitted = [
         item
         for item in admitted_out
@@ -1852,6 +2138,92 @@ def check_admission(
             f"  - [{v['kind']}] {v['detail']}" for v in violations
         )
     return (0 if ok else 1), doc, summary
+
+
+def check_admission(
+    root: Path,
+    base_rev: str,
+    report_path: Path | None = None,
+    *,
+    require_basis: bool = True,
+    test_scope: Iterable[str] | None = None,
+) -> tuple[int, dict, str]:
+    base_sha, base_err = _validate_base_rev(root, base_rev)
+    if base_err is not None:
+        return 2, {"error": base_err}, base_err
+    assert base_sha is not None
+
+    report_doc: dict | None = None
+    if report_path is not None:
+        report_doc, rep_err = _load_admission_report(report_path)
+        if rep_err is not None:
+            return 2, {"error": rep_err}, rep_err
+
+    gt = _load_gate_traceability_cfg(root)
+    test_globs = _resolve_test_globs(root)
+    ids_cfg = {**DEFAULT_IDS, "incident": DEFAULT_INCIDENT_ID, **(gt.get("ids") if isinstance(gt.get("ids"), dict) else {})}
+    defs = _collect_admission_defs(root, gt)
+
+    adapter = _load_repo_adapter(root)
+    extract_fns = getattr(adapter, "extract_test_functions", None)
+    if not callable(extract_fns):
+        msg = "오류: 어댑터가 extract_test_functions 를 지원하지 않습니다"
+        return 2, {"error": msg}, msg
+
+    parsed_scope = _parse_test_scope(test_scope)
+    new_fns, violations = _collect_new_tests(root, base_sha, test_globs, parsed_scope, extract_fns)
+
+    all_new_nodeids = {_norm_nodeid_base(str(fn["canonical_nodeid"])) for fn in new_fns}
+    old_detected: set[str] = set()
+    detected_by_nodeid: dict[str, set[str]] = {}
+    if report_doc is not None:
+        detected_by_nodeid, old_detected, focus_err = _collect_report_detections(
+            report_doc, report_path, all_new_nodeids
+        )
+        if focus_err is not None:
+            return 2, focus_err, focus_err["error"]
+
+    patterns = _compile_admission_id_patterns(ids_cfg)
+    admitted_out: list[dict] = []
+    has_report = report_doc is not None
+
+    for fn in new_fns:
+        canon_nid = _norm_nodeid_base(str(fn["canonical_nodeid"]))
+        nid = str(fn["display_nodeid"])
+        stext = str(fn.get("scope_text", ""))
+
+        cited, id_violations = _check_cited_ids(nid, stext, defs, patterns)
+        violations.extend(id_violations)
+
+        novel_mutants = (
+            sorted(detected_by_nodeid.get(canon_nid, set()) - old_detected) if has_report else []
+        )
+        resolved_basis, resolved_detail, resolved_anchors, basis_violations = _resolve_admission_basis(
+            nid,
+            stext,
+            cited,
+            defs,
+            novel_mutants,
+            has_report=has_report,
+            require_basis=require_basis,
+            prior_violations=violations,
+        )
+        violations.extend(basis_violations)
+
+        admitted_out.append(
+            {
+                "test": nid,
+                "ids": cited.cited_ids,
+                "basis": resolved_basis,
+                "basis_detail": resolved_detail,
+                "anchors": resolved_anchors,
+                "novel_mutants": novel_mutants,
+            }
+        )
+
+    return _build_admission_result(
+        base_sha, report_path, require_basis, all_new_nodeids, admitted_out, violations
+    )
 
 
 def count_new_tests_since(
@@ -1977,12 +2349,130 @@ def _cmd_s9_input(args: argparse.Namespace) -> int:
         else:
             print(msg, file=sys.stderr)
         return 2
+    if not isinstance(doc, dict):
+        msg = f"오류: 게이트 보고서 최상위 구조가 JSON 객체가 아닙니다: {rep_path}"
+        if args.as_json:
+            print(json.dumps({"error": msg}, ensure_ascii=False))
+        else:
+            print(msg, file=sys.stderr)
+        return 2
+
+    check_paths = list(getattr(args, "check_review", None) or [])
+    if check_paths:
+        valid_rep, rep_err = is_post_g6_admission_report(doc)
+        if not valid_rep:
+            msg = f"오류: {rep_err}"
+            if args.as_json:
+                print(json.dumps({"error": msg}, ensure_ascii=False))
+            else:
+                print(msg, file=sys.stderr)
+            return 2
+        target_sha = _norm_hex40(doc["evidence"]["target_sha"]) or ""
+        status_entries: list[tuple[str, dict]] = []
+        for raw_rp in check_paths:
+            rv_path = Path(raw_rp)
+            if rv_path.suffix.lower() == ".md":
+                msg = f"오류: 마크다운(.md)이 아니라 검토 상태 파일(.status.json)을 전달하세요 (예: {rv_path}.status.json)"
+                if args.as_json:
+                    print(json.dumps({"error": msg}, ensure_ascii=False))
+                else:
+                    print(msg, file=sys.stderr)
+                return 2
+            if not rv_path.is_file():
+                msg = f"오류: 검토 상태 파일을 찾을 수 없습니다: {rv_path}"
+                if args.as_json:
+                    print(json.dumps({"error": msg}, ensure_ascii=False))
+                else:
+                    print(msg, file=sys.stderr)
+                return 2
+            try:
+                st_doc = json.loads(rv_path.read_text(encoding="utf-8"))
+            except Exception as exc:
+                msg = f"오류: 검토 상태 파일 JSON 파싱 실패 ({rv_path}): {exc}"
+                if args.as_json:
+                    print(json.dumps({"error": msg}, ensure_ascii=False))
+                else:
+                    print(msg, file=sys.stderr)
+                return 2
+            if not isinstance(st_doc, dict):
+                msg = f"오류: 검토 상태 파일 최상위 구조가 JSON 객체가 아닙니다: {rv_path}"
+                if args.as_json:
+                    print(json.dumps({"error": msg}, ensure_ascii=False))
+                else:
+                    print(msg, file=sys.stderr)
+                return 2
+            if "s9_delivered_tests" in st_doc and not _is_str_list(st_doc["s9_delivered_tests"]):
+                msg = f"오류: 검토 상태 파일의 s9_delivered_tests 는 문자열 배열이어야 합니다: {rv_path}"
+                if args.as_json:
+                    print(json.dumps({"error": msg}, ensure_ascii=False))
+                else:
+                    print(msg, file=sys.stderr)
+                return 2
+            status_entries.append((str(rv_path), st_doc))
+        exc_items = extract_exception_admitted_from_gate_report(doc)
+        res = check_s9_review_statuses(exc_items, status_entries, target_sha=target_sha)
+        if args.as_json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0 if res["ok"] else 1
+        if res["ok"]:
+            if not exc_items:
+                print("예외 사유(비변이 근거)로 통과한 신규 테스트 없음 — 검토 상태 검증 통과")
+            else:
+                print(
+                    f"G6 예외 입장 테스트 대조 통과: {len(res['confirmed_tests'])}/{len(exc_items)}건 모두 신뢰된 검토에 전달·통과됨"
+                )
+            return 0
+        if res["rejected_statuses"]:
+            print(f"검토 상태 파일 검증 실패 ({len(res['rejected_statuses'])}건):")
+            for rej in res["rejected_statuses"]:
+                reason_s = "; ".join(rej.get("reasons") or [])
+                print(f"- {rej.get('path')}: {reason_s}")
+        if res["missing_tests"]:
+            only_args = " ".join(
+                f'--s9-only-test "{str(it.get("test") or "").strip()}"'
+                for it in res["missing_tests"]
+                if str(it.get("test") or "").strip()
+            )
+            hint_opts = f" {only_args}" if only_args else " --s9-only-test <누락 nodeid>"
+            print(
+                f"G6 예외 입장 테스트 대조 누락: {len(res['missing_tests'])}/{len(exc_items)}건이 신뢰된 검토에 전달되지 않음 "
+                f"— 후속 검토는 `adapters/tools/review_run.py --scope impl --gate-report <보고서>{hint_opts}` 자동 첨부를 사용하세요 "
+                "(프롬프트에 `## S9 검토 필수 확인` 제목 수동 복사 금지)"
+            )
+            if res["missing_markdown"]:
+                sys.stdout.write(res["missing_markdown"])
+        return 1
+
     items = extract_exception_admitted_from_gate_report(doc)
-    md = render_s9_exception_section(items)
+    if items:
+        md = render_s9_exception_section(items)
+        if args.as_json:
+            print(json.dumps({"exception_admitted_tests": items, "markdown": md}, ensure_ascii=False, indent=2))
+        else:
+            sys.stdout.write(md)
+        return 0
+    pre_items, adm_base = extract_pre_g6_new_tests_from_gate_report(doc)
+    if pre_items:
+        md = render_s9_pre_g6_section(pre_items, admission_base=adm_base)
+        if args.as_json:
+            print(
+                json.dumps(
+                    {
+                        "mode": "pre_g6",
+                        "admission_base": adm_base,
+                        "new_tests": pre_items,
+                        "exception_admitted_tests": [],
+                        "markdown": md,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            sys.stdout.write(md)
+        return 0
     if args.as_json:
-        print(json.dumps({"exception_admitted_tests": items, "markdown": md}, ensure_ascii=False, indent=2))
-    elif md:
-        sys.stdout.write(md)
+        print(json.dumps({"exception_admitted_tests": [], "markdown": ""}, ensure_ascii=False, indent=2))
     else:
         print("예외 사유(비변이 근거)로 통과한 신규 테스트 없음")
     return 0
@@ -2016,6 +2506,13 @@ def main(argv: list[str] | None = None) -> int:
 
     p_s9 = sub.add_parser("s9-input", help="S9 구현 검토용 예외 사유 입장 테스트 표 출력")
     p_s9.add_argument("--gate-report", default="reports/gate_report.json", help="게이트 보고서 경로")
+    p_s9.add_argument(
+        "--check-review",
+        action="append",
+        default=[],
+        metavar="검토상태.status.json",
+        help="앞당긴/후속 검토 상태(.status.json)로 G6 예외 입장 테스트가 모두 전달·통과되었는지 대조 (반복 가능)",
+    )
     p_s9.add_argument("--json", dest="as_json", action="store_true", help="JSON 출력")
     p_s9.set_defaults(func=_cmd_s9_input)
 
