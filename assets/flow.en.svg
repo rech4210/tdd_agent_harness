@@ -1,19 +1,55 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" role="img" aria-label="The path of one feature. A person decides, the AI writes tests, a person approves and they are locked, the AI builds, the harness checks, a new AI session reviews, and a person merges. A failed check goes back to building." font-family="'Noto Sans KR','Apple SD Gothic Neo','Malgun Gothic','Segoe UI',system-ui,sans-serif">
-<defs><linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1b1828"/><stop offset=".65" stop-color="#33264a"/><stop offset="1" stop-color="#6b3a58"/></linearGradient>
-<marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#fff6e6"/></marker>
-<marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#ff8a9f"/></marker></defs>
-<rect width="1200" height="560" rx="20" fill="url(#b)"/>
-<path d="M30 188H1170M30 348H1170" stroke="#fff" stroke-opacity=".16"/>
-<text x="30" y="122" font-size="21" font-weight="700" fill="#cfc3e2">You</text>
-<text x="30" y="282" font-size="21" font-weight="700" fill="#cfc3e2">AI</text>
-<text x="30" y="442" font-size="21" font-weight="700" fill="#cfc3e2">Harness</text>
-<rect x="120" y="68" width="158" height="94" rx="13" fill="#ffd34d"/><g fill="#221d33" text-anchor="middle"><text x="199.0" y="109" font-size="21" font-weight="700">1. Decide</text><text x="199.0" y="138" font-size="16">what, how far</text></g>
-<rect x="284" y="228" width="158" height="94" rx="13" fill="#27d3b0"/><g fill="#221d33" text-anchor="middle"><text x="363.0" y="269" font-size="21" font-weight="700">2. Test</text><text x="363.0" y="298" font-size="16">failing first</text></g>
-<rect x="448" y="68" width="158" height="94" rx="13" fill="#ffd34d"/><g fill="#221d33" text-anchor="middle"><text x="527.0" y="109" font-size="21" font-weight="700">3. Approve</text><text x="527.0" y="138" font-size="16">read and confirm</text></g>
-<rect x="448" y="388" width="158" height="94" rx="13" fill="#fff6e6"/><g fill="#221d33" text-anchor="middle"><text x="527.0" y="429" font-size="21" font-weight="700">Lock</text><text x="527.0" y="458" font-size="16">edits are caught</text></g>
-<rect x="612" y="228" width="158" height="94" rx="13" fill="#27d3b0"/><g fill="#221d33" text-anchor="middle"><text x="691.0" y="269" font-size="21" font-weight="700">4. Build</text><text x="691.0" y="298" font-size="16">to approved tests</text></g>
-<rect x="776" y="388" width="158" height="94" rx="13" fill="#fff6e6"/><g fill="#221d33" text-anchor="middle"><text x="855.0" y="429" font-size="21" font-weight="700">5. Check</text><text x="855.0" y="458" font-size="16">outside the AI</text></g>
-<rect x="850" y="228" width="158" height="94" rx="13" fill="#b3a4ff"/><g fill="#221d33" text-anchor="middle"><text x="929.0" y="269" font-size="21" font-weight="700">6. Review</text><text x="929.0" y="298" font-size="16">a different session</text></g>
-<rect x="1004" y="68" width="158" height="94" rx="13" fill="#ffd34d"/><g fill="#221d33" text-anchor="middle"><text x="1083.0" y="109" font-size="21" font-weight="700">7. Merge</text><text x="1083.0" y="138" font-size="16">a person decides</text></g>
-<g fill="none" stroke="#fff6e6" stroke-width="3.5" marker-end="url(#m)"><path d="M282 128Q340 150 356 220"/><path d="M404 224Q420 140 442 124"/><path d="M527 166V380"/><path d="M610 428Q668 400 684 328"/><path d="M740 326Q780 350 806 382"/><path d="M896 384Q920 360 926 328"/><path d="M960 224Q975 150 998 124"/></g>
-<path d="M772 452Q650 460 652 330" fill="none" stroke="#ff8a9f" stroke-width="3.5" stroke-dasharray="8 8" marker-end="url(#r)"/><text x="690" y="516" text-anchor="middle" font-size="20" fill="#ff8a9f">Fails: sent back with the reason</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" role="img" aria-label="core-v0.9 build_first workflow: Start, Build and commit, Isolated review (--probe, skippable for small safe changes), Full verify (configured required gates outside the AI session), and Close and merge. REVISE findings or failed gates return to Build and commit." font-family="'Noto Sans KR','Apple SD Gothic Neo','Malgun Gothic','Segoe UI',system-ui,sans-serif">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1b1828"/><stop offset=".65" stop-color="#33264a"/><stop offset="1" stop-color="#6b3a58"/></linearGradient>
+<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#fff6e6"/></marker>
+<marker id="ret" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#ff8a9f"/></marker>
+</defs>
+<rect width="1200" height="500" rx="20" fill="url(#bg)"/>
+<path d="M30 185H1170M30 325H1170" stroke="#fff" stroke-opacity=".15" stroke-width="1.5"/>
+<text x="32" y="122" font-size="21" font-weight="700" fill="#cfc3e2">You</text>
+<text x="32" y="262" font-size="21" font-weight="700" fill="#cfc3e2">AI</text>
+<text x="32" y="402" font-size="21" font-weight="700" fill="#cfc3e2">Harness</text>
+
+<rect x="130" y="68" width="186" height="94" rx="14" fill="#ffd34d"/>
+<g fill="#221d33" text-anchor="middle">
+<text x="223" y="108" font-size="21" font-weight="700">1. Start</text>
+<text x="223" y="138" font-size="15">flow.py start</text>
+</g>
+
+<rect x="330" y="208" width="188" height="94" rx="14" fill="#27d3b0"/>
+<g fill="#221d33" text-anchor="middle">
+<text x="424" y="248" font-size="20" font-weight="700">2. Build &amp; commit</text>
+<text x="424" y="278" font-size="15">Code + tests</text>
+</g>
+
+<rect x="556" y="208" width="204" height="94" rx="14" fill="#b3a4ff"/>
+<g fill="#221d33" text-anchor="middle">
+<text x="658" y="248" font-size="20" font-weight="700">3. Isolated review</text>
+<text x="658" y="278" font-size="14">Fresh --probe · or skip</text>
+</g>
+
+<rect x="780" y="348" width="192" height="94" rx="14" fill="#fff6e6"/>
+<g fill="#221d33" text-anchor="middle">
+<text x="876" y="388" font-size="21" font-weight="700">4. Full verify</text>
+<text x="876" y="418" font-size="14">Configured required gates</text>
+</g>
+
+<rect x="988" y="68" width="180" height="94" rx="14" fill="#ffd34d"/>
+<g fill="#221d33" text-anchor="middle">
+<text x="1078" y="108" font-size="20" font-weight="700">5. Close &amp; merge</text>
+<text x="1078" y="138" font-size="14">Close tag, then merge</text>
+</g>
+
+<g fill="none" stroke="#fff6e6" stroke-width="3.2" marker-end="url(#arr)">
+<path d="M316 115Q382 115 410 202"/>
+<path d="M518 255H550"/>
+<path d="M698 302Q732 395 774 395"/>
+<path d="M972 395Q1078 395 1078 168"/>
+</g>
+
+<path d="M642 208Q542 152 444 202" fill="none" stroke="#ff8a9f" stroke-width="3" stroke-dasharray="8 7" marker-end="url(#ret)"/>
+<text x="542" y="138" text-anchor="middle" font-size="15" font-weight="600" fill="#ff8a9f">REVISE: fix required findings</text>
+
+<path d="M780 426H458Q424 426 424 392V308" fill="none" stroke="#ff8a9f" stroke-width="3" stroke-dasharray="8 7" marker-end="url(#ret)"/>
+<text x="606" y="466" text-anchor="middle" font-size="15" font-weight="600" fill="#ff8a9f">Fail: fix and re-verify</text>
+</svg>

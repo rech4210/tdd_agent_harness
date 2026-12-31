@@ -1,185 +1,121 @@
 # tdd-agent-harness
 
-A quality harness for coding agents where work finishes only after **building first, receiving an isolated fresh-session review (`--probe`; skippable for small safe changes, and after `REVISE`, fixing and closing required findings allows closing without a second review), and passing out-of-session automated checks (configured required gates)** — never on self-reported success.
+A quality harness for coding agents: **build first, receive an isolated fresh-session review (`--probe`; skippable for small safe changes, and after `REVISE`, fixing and closing required findings allows closing without a second review), and pass configured required gates outside the session.**
 
-Current version: `core-v0.9` · License: [MIT](LICENSE) · [한국어](README.md) · [Changelog](CHANGELOG.md)
+`core-v0.9` · [MIT](LICENSE) · [한국어](README.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
-[![Film preview: a robot climbs a cliff on a rope. A person decides the work, tests are locked, checks and a review follow, and a person merges](assets/preview.webp)](assets/film.mp4)
-
-▶ [Watch the 66-second film](assets/film.mp4) (sound, Korean captions) · [Harness map](HOW-IT-WORKS.md) (Korean) · [Quick Start](#2-quick-start-3-minutes) · [Live Board Preview](#3-live-board-preview)
+![core-v0.9 build_first 5-step workflow: Start, Build and commit, Isolated review (--probe), Full verify (required gates), and Close and merge](assets/flow.en.svg)
 
 ---
 
-## How It Works
-
-![A person decides, the AI writes tests, a person approves and they are locked, the AI builds, the harness checks, a different session reviews, and a person merges](assets/flow.en.svg)
-
-In `core-v0.9`, the default workflow is **`build_first` (`harness/flow.py`)**. Writing code is reversible; merging and shipping are not. The workflow keeps upfront friction low while guarding completion with **independent review, automated gates, and human decisions**.
+## 1. Core Usage
 
 | Step | Command | Purpose |
 |:---|:---|:---|
-| 1. Start | `python harness/flow.py start --slice <ID>` | Verify spec and `config/slices.toml` entry and begin work |
-| 2. Build & commit | (AI agent) | Implement the small feature (slice) with tests and commit |
-| 3. Independent review | `python harness/flow.py review --slice <ID> --agent codex` | A **fresh session** reviews and runs checks inside a disposable copy (`--probe`; skippable for small safe changes) |
-| 4. Verify | `python harness/flow.py verify --slice <ID>` | Re-runs configured required gates (`G1`, `G2`, `G4`, `G5`, `G7` if defined; default template has `G1`, `G2`, `G7`) outside the worker session (`G3` is advisory) |
-| 5. Close | `python harness/flow.py close --slice <ID>` | Verifies completion criteria and creates the closing tag |
+| 1. Start | `python harness/flow.py start --slice <ID>` | Verify `config/slices.toml` entry and start |
+| 2. Build & commit | (AI agent) | Implement code + tests and commit |
+| 3. Isolated review | `python harness/flow.py review --slice <ID> --agent codex` | Fresh-session `--probe` review *(skippable for small safe changes; after `REVISE`, closing required findings allows closing without a second review)* |
+| 4. Full verify | `python harness/flow.py verify --slice <ID>` | Run configured required gates matching changed `when` paths (`G1`, `G2`, `G4`, `G5`, `G7` if defined; default `G1`, `G2`, `G7`; `G3` advisory; skips gates already passed on unchanged code/tests) |
+| 5. Close | `python harness/flow.py close --slice <ID>` | Check criteria and attach closing tag (merge manually) |
 
 > [!TIP]
-> **Not sure what to run next?**
-> Run `python harness/step.py --slice <ID>` or `python harness/resume.py` to inspect current progress and the exact next command.
+> Not sure what to run next? Run `python harness/step.py --slice <ID>` or `python harness/resume.py`. *(Use the `.venv` Python after setup.)*
+
+<details>
+<summary><b>Show/hide utility commands & gate list</b></summary>
+
+```bash
+python harness/run_gates.py --role implementer --base HEAD --only G1,G2,G7
+python adapters/tools/harness_models.py show                # Model & session config
+python adapters/tools/harness_models.py slots               # Preview empty config slots
+python adapters/tools/handoff.py make                       # Generate handoff note
+python adapters/tools/handoff.py check                      # Check handoff state
+```
+
+| ID | Gate | Purpose |
+|:---|:---|:---|
+| **G1** | Architecture | Layer boundaries & forbidden imports |
+| **G2** | Unit / contract tests | JUnit XML blocks 0-run, skipped, failed |
+| **G3** | Coverage | Branch & function summary *(advisory)* |
+| **G4** | Acceptance / UI | Optional (web/UI suites) |
+| **G5** | Integration | Optional (real DB / concurrency) |
+| **G7** | Static quality | `xenon` · `mypy --strict` · `bandit` |
+
+*(Legacy `GA`, `G0`, `GS`, `GT`, `GC`, and `G6` entries are safely skipped with a notice by `run_gates.py`.)*
+
+</details>
 
 ---
 
-## 1. What It Prevents
+## 2. Install & Start
 
-- **Unverified self-reporting**: Agent claims like "all tests pass" are never treated as evidence. `harness/run_gates.py` runs gates outside the editing session and validates JUnit XML and static analysis output.
-- **Same-session self-review**: `adapters/tools/review_run.py` always launches a **fresh session** in read-only or disposable `--probe` mode and records the real session ID and `.status.json` artifact.
-- **Quietly weakened tests and shortcuts**: `flow.py` flags deleted tests, dropped assertions, and bypass markers (`skip`, `noqa`, `type: ignore`), preventing small-change review skipping.
-- **Lean consumer footprint**: `core-v0.9` moves upstream self-tests to `tests/` and the board server to `board/`, cutting engine-owned files copied into consumer repos (`harness/`, `adapters/`, `templates/`) from **165 → 92** (-64.6% size).
-
----
-
-## 2. Quick Start (3 minutes)
-
-Prerequisites:
-
-- **Git 2.28+**
-- **Python 3.12+**: On Windows, use `py -3.12` if `python` is older than 3.12. On macOS and Linux, use `python3`.
-- **WSL2 + Ubuntu (Windows, optional)**: Only needed for WSL-based checks. Pass `--no-wsl` otherwise.
-- **Agent CLI (optional)**: `flow.py review` always uses `--probe`, which requires the **Codex CLI sandbox** (even when using `--agent claude`, both Codex CLI and Claude CLI are required).
-
-### Create a New Project
+Prerequisites: **Git 2.28+** · **Python 3.12+** (Windows `py -3.12`, macOS/Linux `python3`) · *(optional)* **WSL2** (pass `--no-wsl` otherwise) · **Codex CLI** (`flow.py review` always uses `--probe`, which requires the Codex CLI sandbox; `--agent claude` needs both Codex CLI and Claude CLI)
 
 ```bash
 # 1. Clone the upstream tool repository
 git clone https://github.com/rech4210/tdd_agent_harness.git
 cd tdd_agent_harness
 
-# 2. Scaffold a new consumer repository next to it (with initial commit)
+# 2. Scaffold a new consumer repository (with initial commit)
 python harness/new_project.py ../my-project --package my_project --commit
 
-# 3. Preview and install the Python environment (add --no-wsl if not using WSL)
+# 3. Set up the Python environment (add --no-wsl if not using WSL)
 cd ../my-project
 python adapters/python/setup_env.py --dry-run
 python adapters/python/setup_env.py
+
+# 4. Verify with the .venv interpreter (use .venv Python for subsequent commands too)
+.venv\Scripts\python.exe harness/doctor.py   # Windows
+.venv/bin/python harness/doctor.py           # macOS / Linux
 ```
 
-> [!IMPORTANT]
-> **Two separate repositories**
-> - `tdd_agent_harness` is the **upstream tool repository**. Do not put project code here.
-> - `../my-project` is **your project** (a separate Git repository) generated by `new_project.py`.
-> - Project-owned files (`config/*.toml`, `src/`, `tests/`, `docs/PRODUCT.md`) are preserved during upgrades.
-
-### Upgrade an Existing Project
+### Upgrade
 
 ```bash
-# Preview changes and removals first (--dry-run may run git fetch; never edits working tree or commits)
 python harness/upgrade.py --remote upstream --ref core-v0.9 --dry-run
-
-# Apply after reviewing (commit manually after verification)
 python harness/upgrade.py --remote upstream --ref core-v0.9
 ```
 
-Upgrading from `core-v0.8` or earlier automatically removes the relocated upstream-only files (`harness/selftest/*`, `harness/board*`). See [docs/harness-sync.md](docs/harness-sync.md) (Korean) for details.
-
-<details>
-<summary><b>Show/hide common utility commands</b></summary>
-
-```bash
-# Run environment diagnostics (use .venv\Scripts\python.exe on Windows after setup)
-python harness/doctor.py
-
-# Run selected gates outside the agent session
-python harness/run_gates.py --role implementer --base HEAD --only G1,G2,G7
-
-# Inspect model / effort / fallback / session config (preview-first)
-python adapters/tools/harness_models.py show
-python adapters/tools/harness_models.py slots
-
-# Create or verify a handoff note when switching sessions/models
-python adapters/tools/handoff.py make
-python adapters/tools/handoff.py check
-
-# Optional: push your project to GitHub
-git remote add origin <your-repo-url>
-git push -u origin main
-```
-
-</details>
+![Consumer project and upstream harness layout showing upgrade.py sync from tdd_agent_harness plus board/ and skills/](assets/structure.en.svg)
 
 ---
 
-## 3. Live Board Preview
+## 3. Useful Skills (5)
 
-Launch the read-only board from the upstream repository to monitor **all projects and sessions on this machine**. *(Screenshots below use a synthetic `demo-shop` fixture — no private data.)*
+Copy global skills (`skills/global/*`) to `~/.agents/skills/`, and project skills (`templates/skills/*`) to `.agents/skills/` or `.claude/skills/` inside your consumer repository.
+
+| Skill | When to use | Path |
+|:---|:---|:---|
+| `/harness-install` | Check PC tools, detect upstream vs consumer repo, guide upgrades | [skills/global/harness-install/SKILL.md](skills/global/harness-install/SKILL.md) |
+| `/harness-new-repo` | Create a new consumer repo, link specs, run initial checks | [skills/global/harness-new-repo/SKILL.md](skills/global/harness-new-repo/SKILL.md) |
+| `/handoff` | Collect repo state and context when switching sessions or models | [templates/skills/handoff/SKILL.md](templates/skills/handoff/SKILL.md) |
+| `/harness-models` | Inspect or update model, effort, fallback, and session policy | [templates/skills/harness-models/SKILL.md](templates/skills/harness-models/SKILL.md) |
+| `/harness-info` | Read-only explanation of gates, config, and failure causes | [templates/skills/harness-info/SKILL.md](templates/skills/harness-info/SKILL.md) |
+
+---
+
+## 4. Live Board
+
+Run from the upstream repo for a read-only view across all projects and sessions on this machine. *(Screenshots use a synthetic `demo-shop` fixture.)*
 
 ```bash
 python -c "import sys; sys.path.insert(0, 'board'); import board; board.serve('.', open_browser=True)"
 ```
 
-*(On Windows, substitute `py -3.12` if needed.)*
+![Items tab showing pending approval banner, work plan sidebar, and active/returned cards](assets/board-items.png)
+*Items tab — pending approvals (`H3`), review return reasons, run status, and token totals*
 
-### Items Tab — Pending Approvals & Active Work
+![Constellation map showing six demo work items around the center star with status legend](assets/board-map.png)
+*Constellation map — whole-project status and iteration rounds*
 
-See waiting approvals (`H3`), review return reasons, active runs, and token totals at a glance.
-
-![Live board items tab showing pending approval banner, work plan sidebar, active and returned work items](assets/board-items.png)
-
-### Constellation Map — Whole-Project Flow & Iterations
-
-View completed, running, waiting, and stopped items as constellations around the center star; click a title to highlight one group.
-
-![Live board constellation map showing six demo work items around the center star with status legend](assets/board-map.png)
-
-### Star Flow — Stage Timeline & Returns
-
-Track movement across `Test → Build → Check → Review → Merge` with return arcs and timeline replay.
-
-![Live board flow tab showing stage columns, timeline slider, and return arcs](assets/board-flow.png)
+![Flow tab showing stage columns, timeline slider, and return arcs](assets/board-flow.png)
+*Flow tab — stage transitions (`Test → Build → Check → Review → Merge`) and timeline replay*
 
 > [!NOTE]
-> **Safe-by-default board behavior**
-> By default, the board reads local session logs only — no credential reads and no outbound network requests. Live Claude/AGY quota lookups are opt-in via environment variable `HARNESS_BOARD_QUOTA_LIVE=1` (stop and restart the board if already running). Disable quota or port scanning with `HARNESS_BOARD_QUOTA_DISABLE=1` / `HARNESS_BOARD_PORTS_DISABLE=1`. See [SECURITY.md](SECURITY.md) for details.
+> By default, the board reads local logs only (no credentials, no outbound requests). Live Claude/AGY quota lookups are opt-in via `HARNESS_BOARD_QUOTA_LIVE=1` (stop and restart if already running). See [SECURITY.md](SECURITY.md).
 
 ---
 
-## 4. Quality Gates
+## Docs
 
-<details>
-<summary><b>Show/hide full list of quality gates</b></summary>
-
-Gates run in the order listed in `config/gates.toml`. Under `build_first` (`harness/flow.py`), whichever of `G1`, `G2`, `G4`, `G5`, `G7` are **configured** (default template ships `G1`, `G2`, `G7`; `G4` and `G5` are optional) act as required blocking gates, while **`G3`** reports coverage as advisory.
-
-| ID | Gate | What it checks |
-|:---|:---|:---|
-| **G1** | Architecture | Layer boundaries, forbidden imports/calls, and test-framework imports in source |
-| **G2** | Unit / property / contract tests | Validates JUnit XML (blocks 0-run, skipped, and failing tests) |
-| **G3** | Coverage | Branch and function coverage per prefix (advisory in `flow.py`) |
-| **G4** | Acceptance / UI tests | Optional gate (e.g., web/UI test suites) |
-| **G5** | Integration tests | Optional gate (real DB / concurrency contracts) |
-| **G7** | Static quality | Complexity (`xenon`), strict typing (`mypy --strict`), and security scan (`bandit`) |
-
-*(Legacy `GA`, `G0`, `GS`, `GT`, `GC`, and `G6` entries remaining in older configs are safely skipped with a notice by `run_gates.py`.)*
-
-</details>
-
----
-
-## 5. Limitations
-
-> [!WARNING]
-> **Not a general-purpose security product or OS sandbox**
-> This harness targets non-adversarial shortcuts (weakened tests, self-reporting, silent skips). Real merge enforcement requires remote branch protection and required CI status checks. See [SECURITY.md](SECURITY.md) and [docs/threat-model.md](docs/threat-model.md).
-
-- **Python adapter bundled today**: Core (`harness/`) is language-agnostic and parses JUnit XML, but only the Python adapter (`pytest`, `coverage.py`, `mypy`, `xenon`, `bandit`) is bundled.
-- **G1 static analysis limits**: Blocks direct and dynamic `getattr` in inner layers, but does not track indirect aliases of `getattr` itself or same-name re-imported aliases across functions.
-- **No auto-merge or auto-push**: Decisions, approvals, and final merges remain human responsibilities.
-- **CLI messages and detailed `docs/` guides are currently in Korean.**
-
----
-
-## 6. Documentation
-
-- **Getting started & policies**: [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [LICENSE](LICENSE)
-- **Architecture, sync & threat model**: [docs/architecture.md](docs/architecture.md) · [docs/harness-sync.md](docs/harness-sync.md) · [docs/threat-model.md](docs/threat-model.md)
-- **Korean guides**: [HOW-IT-WORKS.md](HOW-IT-WORKS.md) · [docs/screen-tests.md](docs/screen-tests.md)
+[HOW-IT-WORKS.md](HOW-IT-WORKS.md) (KO) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [Architecture](docs/architecture.md) · [Sync](docs/harness-sync.md) · [Threat Model](docs/threat-model.md)
