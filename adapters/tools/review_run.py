@@ -15,6 +15,10 @@ AGY 인쇄 모드는 이 PC 에서 명령을 실행할 수 없고 .git 을 읽�
   python adapters/tools/review_run.py --agent codex|claude|agy --prompt-file <지시> --out <결과.md> --cwd <대상 Git 저장소 또는 근거 묶음 폴더>
       [--model <모델>] [--effort medium] [--cap-seconds 1500] [--bin <실행 파일>] [--prev-status <직전.status.json>] [--print-plan]
       [--agents-config <agents.toml>] [--fallback-ok]
+시험 실행 허용(WO-H324 · WO-H327): --probe 를 주면 검토자가 버릴 사본의 `probe/` 브랜치에서 시험을 돌리고 코드를 바꿔 볼 수 있다.
+  codex 는 자기 샌드박스에서, claude 는 허용된 실행기 하나로, agy 는 명령을 파일로 적어 돌린다. 셋 다 명령은 `codex sandbox`(모델을 부르지
+  않음) 안에서만 돈다. agy 의 명령 금지 설정은 바꾸지 않는다.
+  원본은 그대로 읽기 전용이고 네트워크도 막힌다. 사본에서 바꾼 내용은 <결과>.probe.patch 로 남기고 사본은 지운다.
 문서 감사(WO-H247): --doc-audit <문서> 를 주면(반복 가능) templates/doc-audit.md 로 그 문서를 감사한다. --prompt-file 은 생략할 수 있다.
 모델 설정(WO-H242): --model · --effort 를 생략하면 config/agents.toml 의 [agents.<agent>] model · effort 를 쓴다. model 이 비면
   claude 는 지금 세션 모델, codex · agy 는 도구 기본 모델(모델 인자를 붙이지 않음). 도구가 한도(quota · limit)로 실패하면
@@ -249,6 +253,11 @@ AGY_PREAMBLE = (
     "실행으로 확인할 것(변이 · 재현)은 정확한 편집이나 명령으로 제시하면 리드가 실행한다. "
     "답 마지막에 '판정: PASS' 또는 '판정: REVISE' 줄을 쓴다.\n\n"
 )
+AGY_PROBE_PREAMBLE = (
+    "[고정 조건 — 감싸개가 붙임] 셸 명령 도구를 직접 부르지 않는다. .git 읽기와 하위 에이전트(Subagent) 사용 금지 — 하나라도 거부되면 "
+    "답 전체가 버려진다. 작업 폴더 안 파일만 읽고 쓴다. 명령은 아래 '시험 실행 허용' 의 방법대로 파일로 적어 돌린다. "
+    "답 마지막에 '판정: PASS' 또는 '판정: REVISE' 줄을 쓴다.\n\n"
+)
 # 판정 줄은 답의 **마지막 비지 않은 줄**이어야 한다(r1 F01: 중간의 '판정 PASS 여부' 같은 줄로 끊긴 답이 통과).
 # 강조 기호(** _)만 허용, 콜론 필수, 뒤에 다른 글자 없음
 VERDICT_RE = re.compile(r"^[*_\s]*(?:판정|verdict)[*_\s]*[:：][*_\s]*(PASS|REVISE|FAIL|BLOCK)[*_\s.]*$", re.IGNORECASE)
@@ -406,7 +415,7 @@ def build_exhaustive_matrix_section(
     prompt_text: str,
     patch_changed_text: str = "",
 ) -> tuple[str, list[str]]:
-    """고위험 영역(로그인·인증/권한·공유 상태·비동기/동시성) 변경 시 1회차부터 전수 점검 표 안내 절을 생성한다."""
+    """고위험 영역(로그인·인증/권한·공유 상태·비동기/동시성) 변경 시 첫 검토용 전수 점검 표 안내 절을 생성한다."""
     stripped_prompt = _COMMON_BLOCK_RE.sub("", prompt_text)
     matched = detect_high_risk_triggers(stripped_prompt, patch_changed_text)
     if HAS_MATRIX_SEC_RE.search(stripped_prompt):
@@ -415,7 +424,7 @@ def build_exhaustive_matrix_section(
         return "", []
     cats = " · ".join(matched)
     lines = [
-        "## 고위험 변경 전수 점검 표 (1회차부터 적용)",
+        "## 고위험 변경 전수 점검 표 (첫 검토에만 적용)",
         "",
         f"감지된 고위험 영역: **{cats}**",
         "",
@@ -423,7 +432,7 @@ def build_exhaustive_matrix_section(
         "1. **행(실제 diff·코드에서 도출)**: 이번 변경이 수정한 모든 동작·핸들러·진입점·상태 변경 연산과, 같은 인증·권한·상태·동시성 경계를 공유하는 인접 동작을 각각 개별 행으로 나열한다.",
         "2. **열(실제 diff·코드에서 도출)**: 이 변경에 실제로 적용되는 끼어들기 사건, 상태 전이, 경합·재진입 조건, 실패·역순 완료·비정상 결과 모드를 열로 정의한다.",
         "3. **교차 점검(지적·판정 전 선행)**: 위 행 × 열의 모든 칸을 채워 각 칸의 보호 여부(`안전` · `결함` · `미확인`)와 근거(`파일:줄`)를 기록한다.",
-        "4. **당회 전부 보고**: 보호되지 않은 칸은 다음 회차로 미루지 말고 이번 회차 지적 표에 모두 올린다. 확인하지 못한 칸은 `### 미확인 칸` 절에, 이번 변경 범위 밖 문제는 `### 범위 밖 발견` 절에 분리해 적는다.",
+        "4. **당회 전부 보고**: 보호되지 않은 칸은 다음 회차로 미루지 말고 이번 회차 지적 표에 모두 올리되, 등급은 공통 지시의 `반려 문턱` 으로 정한다(문턱에 못 미치면 `기록`). 확인하지 못한 칸은 `### 미확인 칸` 절에, 이번 변경 범위 밖 문제는 `### 범위 밖 발견` 절에 분리해 적는다.",
         "",
         "| 동작·연산 (실제 diff·코드에서 개별 행으로 도출) \\ 사건·전이·경합·결과 모드 (실제 diff·코드에서 열로 도출) | (도출된 조건 1) | (도출된 조건 2) | (...) |",
         "|:---|:---|:---|:---|",
@@ -663,10 +672,253 @@ def _streak_advice(streak: int | None) -> str | None:
     return "redesign"
 
 
+PROBE_NOTE = """## 시험 실행 허용 (버릴 사본)
+
+이번 검토에서는 지금 작업 폴더에서 명령을 돌리고 파일을 바꿔도 된다. 이 폴더는 검토 대상 커밋 `{sha}` 의 사본이고 브랜치는 `{branch}` 다.
+끝나면 지워지며 여기서 바꾼 내용은 제품에 들어가지 않는다. 원본 `{origin}` 은 읽기만 한다. 네트워크는 막혀 있다.
+
+- 추측으로 반려하기 전에 돌려서 확인한다. 특히 "이 시험은 잘못된 구현도 통과시킨다"는 지적은 그 잘못된 구현을 사본에 넣고 시험을 돌린 결과로 정한다.
+- 순서: 고치지 않은 상태로 관련 시험을 먼저 돌린다 → 확인할 것만 바꾼다 → 다시 돌린다. 전체 시험이 아니라 관련 시험만 돌린다.
+- 구현이 아직 없는 시험 검토라면 시험이 요구하는 동작을 최소한으로 흉내 내어, 맞는 구현이 통과하고 틀린 구현이 떨어지는지 본다.
+- 바꿨는데 결과가 그대로면 원본이나 설치된 패키지가 대신 실행된 것이 아닌지 먼저 확인한다.
+- 사본에 가상 환경이 없으면 원본의 것을 실행만 한다. 도구나 환경이 없어 못 돌리면 억지로 설치하지 말고 `실행 못 함` 과 이유를 적는다.
+{how}- git 이 소유자가 다르다며 거부하면 `git -c safe.directory=* <명령>` 으로 읽는다. 커밋은 하지 않아도 된다(바꾼 내용은 자동으로 남는다).
+- 판정은 사본에서 고친 코드가 아니라 원래 커밋에 대해 내린다. 고친 코드를 제출하지 않는다.
+- 답에 `실행 확인` 절을 두고 돌린 명령, 바꾼 내용, 결과를 짧게 적는다. 돌리지 않은 것을 돌렸다고 쓰지 않는다.
+"""
+
+
+PROBE_HOW = {
+    "codex": "",
+    "claude": """- **명령은 `python ../run.py <명령>` 으로만 돌린다.** 예: `python ../run.py python -B -m pytest -q tests/unit/test_a.py`. 환경 변수는 `python ../run.py PYTHONPATH=src python ...` 처럼 앞에 적는다. 다른 셸 명령은 거부된다. 파이프나 `&&` 는 쓰지 않는다. 긴 확인은 스크립트 파일로 만들어 돌린다.
+""",
+    "agy": """- **명령은 파일로 적어 돌린다.** `.probe-run/1.cmd` 처럼 번호를 하나씩 올려 새 파일을 만들고 한 줄에 명령 하나만 적으면, 밖에서 이 폴더 안에서 돌린 뒤 `.probe-run/1.out` 에 출력과 종료 코드를 써 준다. 예: `python -B -m pytest -q tests/unit/test_a.py`. 경로는 `/` 로 쓰고, 환경 변수는 `PYTHONPATH=src python ...` 처럼 앞에 적는다. 파이프나 `&&` 는 쓰지 않는다. 긴 확인은 스크립트 파일로 만들어 돌린다. `.out` 이 아직 없으면 도는 중이니 다른 것을 보다가 다시 읽는다. 3분이 넘으면 끊긴다. 직접 셸 명령을 부르지 않는다.
+""",
+}
+# 검토자가 부르는 실행기. 사본 밖에 두어 검토자가 고칠 수 없다
+_PROBE_RUN = r"""import json, os, re, subprocess, sys
+from pathlib import Path
+
+base = Path(__file__).resolve().parent
+env, argv = dict(os.environ), sys.argv[1:]
+env["PYTHONDONTWRITEBYTECODE"] = "1"
+while argv and re.match(r"[A-Za-z_]\w*=", argv[0]):
+    key, _, value = argv.pop(0).partition("=")
+    env[key] = value
+if not argv:
+    sys.exit("usage: run.py [KEY=VALUE ...] command ...")
+if argv[0] in ("python", "python3"):
+    argv[0] = json.loads((base / "run.json").read_text(encoding="utf-8"))["python"]
+codex = json.loads((base / "run.json").read_text(encoding="utf-8"))["codex"]
+env.update(dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(base / "tmp")))
+cmd = [*codex, "sandbox", "-c", "sandbox_mode=workspace-write", "-c", "sandbox_workspace_write.network_access=false",
+       "-c", "sandbox_workspace_write.writable_roots=[]", "--", *argv]
+limit = int(os.environ.get("PROBE_LIMIT") or 180)
+with open(base / "tmp" / f"out-{os.getpid()}.txt", "w+b") as fh:  # 파이프로 받으면 남은 손자 프로세스 때문에 끊어도 끝나지 않는다
+    p = subprocess.Popen(cmd, cwd=base / "work", env=env, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, start_new_session=os.name != "nt")
+    try:
+        code, note = p.wait(timeout=limit), b""
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], stdin=subprocess.DEVNULL, capture_output=True)
+        else:
+            os.killpg(p.pid, 9)
+        code, note = 124, f"\n[{limit}s timeout]".encode()
+    fh.seek(0)
+    text = fh.read() + note
+sys.stdout.buffer.write(text[-30000:] + f"\n[exit {code}]\n".encode())
+sys.exit(code if code < 256 else 1)
+"""
+
+
+def _probe_python(cwd: Path) -> str:
+    """검토 대상 저장소의 가상 환경 파이썬. 연결된 작업 폴더면 주 폴더의 것."""
+    common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd, capture_output=True, text=True).stdout.strip()
+    for root in (cwd, Path(common).parent if common else cwd):
+        for rel in (".venv/Scripts/python.exe", ".venv/bin/python"):
+            if (root / rel).is_file():
+                return str(root / rel)
+    return sys.executable
+
+
+def _serve_commands(probe: dict, done) -> None:
+    """agy 가 `.probe-run/<번호>.cmd` 로 적은 명령을 샌드박스에서 돌리고 `.out` 을 써 준다."""
+    import shlex
+    from concurrent.futures import ThreadPoolExecutor
+    box = probe["work"] / ".probe-run"
+
+    def one(ask: Path) -> None:
+        try:
+            time.sleep(0.2)  # 쓰는 중인 파일을 읽지 않게
+            line = next((ln.strip() for ln in ask.read_text(encoding="utf-8-sig").splitlines() if ln.strip()), "")
+            p = subprocess.run([sys.executable, "-B", str(probe["base"] / "run.py"), *shlex.split(line)], cwd=probe["work"],
+                               env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+            text = p.stdout
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            text = f"[실행 못 함] {type(e).__name__}: {e}".encode()
+        with contextlib.suppress(OSError):  # 검토가 먼저 끝나 사본이 사라졌을 수 있다
+            tmp = ask.with_suffix(".tmp")
+            tmp.write_bytes(text)
+            os.replace(tmp, ask.with_suffix(".out"))
+
+    taken: set[str] = set()
+    with ThreadPoolExecutor(3) as pool:  # 하나가 멈춰도 다음 명령은 돈다
+        while not done.wait(0.5):
+            for ask in sorted(box.glob("*.cmd")):
+                if ask.name not in taken:
+                    taken.add(ask.name)
+                    pool.submit(one, ask)
+
+
+def _probe_git(cwd: Path, *argv: str, stdin: bytes = b"") -> subprocess.CompletedProcess:
+    # 검토자가 만진 저장소에서도 훅 · 감시 명령이 실행되지 않게 한다
+    return subprocess.run(["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", *argv],
+                          cwd=cwd, input=stdin, capture_output=True)
+
+
+def make_probe(cwd: Path, sha: str, name: str, codex_bin: str = "") -> tuple[dict | None, str | None]:
+    """원본과 객체를 나누지 않는 사본을 임시 폴더에 만들고 probe 브랜치를 연다. (정보, 오류)."""
+    import tempfile
+    base = Path(tempfile.mkdtemp(prefix="harness-probe-")).resolve()
+    work = base / "work"
+    (base / "tmp").mkdir()  # 시험 도구의 임시 파일 자리. 공용 임시 폴더를 쓰면 다른 사용자가 만든 폴더에 막히고 쓰기 범위도 넓어진다
+    branch = "probe/" + (re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-") or "review")
+    for where, argv in ((cwd, ("clone", "-q", "--no-hardlinks", "--no-checkout", str(cwd), str(work))),
+                        (work, ("checkout", "-q", "-b", branch, sha)),
+                        (work, ("remote", "remove", "origin"))):
+        r = _probe_git(where, *argv)
+        if r.returncode != 0:
+            remove_probe(base)
+            return None, f"git {argv[0]}: " + r.stderr.decode("utf-8", errors="replace").strip()[-300:]
+    if codex_bin:
+        (base / "run.py").write_text(_PROBE_RUN, encoding="utf-8", newline="\n")
+        codex = [sys.executable, codex_bin] if codex_bin.endswith(".py") else [codex_bin]
+        (base / "run.json").write_text(json.dumps({"codex": codex, "python": _probe_python(cwd)}), encoding="utf-8")
+    return {"base": base, "work": work, "branch": branch, "sha": sha,
+            "config": (work / ".git" / "config").read_bytes()}, None
+
+
+_PROBE_OPEN = """import os, sys
+
+for here, dirs, files in os.walk("work"):
+    dirs[:] = [d for d in dirs if d != ".git"]
+    for name in files:
+        path = os.path.join(here, name)
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+            with open(path + ".probe-open", "wb") as fh:  # 새로 만든 파일은 폴더의 권한을 물려받는다
+                fh.write(data)
+            os.replace(path + ".probe-open", path)
+        except OSError:
+            pass
+"""
+
+
+def _probe_left_out(work: Path) -> tuple[list[str], list[str]]:
+    """근거에서 뺄 것(다른 Git 저장소 · 열 수 없는 폴더)과 열 수 없는 파일. 하나만 있어도 git add 가 통째로 실패한다."""
+    skip: list[str] = []
+    locked: list[str] = []
+    walk = os.walk(work, onerror=lambda e: skip.append(Path(e.filename).relative_to(work).as_posix()))
+    for dirpath, dirnames, filenames in walk:
+        here = Path(dirpath)
+        if here == work:
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+        elif ".git" in dirnames or ".git" in filenames:
+            skip.append(here.relative_to(work).as_posix())
+            dirnames[:] = []
+            continue
+        for name in filenames:
+            try:
+                with open(here / name, "rb"):
+                    pass
+            except OSError:
+                locked.append((here / name).relative_to(work).as_posix())
+    return sorted(skip), sorted(locked)
+
+
+def _as_sandbox_user(base: Path, codex_bin: str, code: str, *argv: str) -> None:
+    """Windows 샌드박스가 만든 것은 그 사용자만 만질 수 있을 때가 있다. 같은 사용자로 사본 안에서만 돌린다."""
+    if os.name != "nt" or not codex_bin:
+        return
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        script = base / "as_sandbox.py"  # codex.cmd 는 인자 속 줄바꿈을 자른다
+        script.write_text(code, encoding="utf-8")
+        exe = [sys.executable, codex_bin] if codex_bin.endswith(".py") else [codex_bin]
+        subprocess.run([*exe, "sandbox", "-c", "sandbox_mode=workspace-write", "--", sys.executable, "-B", script.name, *argv],
+                       cwd=base, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+
+
+def save_probe_patch(probe: dict, patch: Path, codex_bin: str = "") -> tuple[list[str] | None, str | None]:
+    """사본에서 바꾼 내용을 기준 커밋과 비교해 patch 로 남긴다. (바뀐 파일, 오류)."""
+    work, sha = probe["work"], probe["sha"]
+    try:
+        (work / ".git" / "config").write_bytes(probe["config"])  # 검토 중 바뀐 git 설정(필터 등)이 여기서 실행되지 않게
+    except OSError as e:
+        return None, f".git/config: {e.__class__.__name__}"
+    with contextlib.suppress(OSError):  # 명령과 출력은 결과 옆에 따로 남기고 코드 변경 근거에서는 뺀다
+        box = work / ".probe-run"
+        if box.is_dir():
+            log = "\n\n".join(f"$ {c.read_text(encoding='utf-8-sig', errors='replace').strip()}\n" + (c.with_suffix(".out").read_text(encoding="utf-8", errors="replace")[-4000:] if c.with_suffix(".out").exists() else "[결과 없음]") for c in sorted(box.glob("*.cmd")))
+            Path(str(patch)[: -len(".probe.patch")] + ".probe.log").write_text(log, encoding="utf-8", newline="\n")
+            shutil.rmtree(box, ignore_errors=True)
+    skip, locked = _probe_left_out(work)
+    if skip or locked:
+        _as_sandbox_user(probe["base"], codex_bin, _PROBE_OPEN)
+        skip, locked = _probe_left_out(work)
+    left_out = skip + locked
+    if left_out:
+        ci = _probe_git(work, "check-ignore", "--no-index", "-z", "--stdin", stdin="\0".join(left_out).encode("utf-8"))
+        if ci.returncode in (0, 1):
+            ignored = {p for p in ci.stdout.decode("utf-8", errors="replace").split("\0") if p}
+            left_out = [p for p in left_out if p not in ignored]
+    probe["left_out"] = left_out
+    # 검토자가 임시 폴더를 많이 남기면 인자로는 명령 길이를 넘는다
+    paths = "\0".join([".", *(f":(exclude,literal){d}" for d in probe["left_out"])])
+    add = _probe_git(work, "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul", stdin=paths.encode("utf-8"))
+    names = _probe_git(work, "-c", "core.quotepath=false", "diff", "--cached", "--name-only", "-z", sha)
+    diff = _probe_git(work, "diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", sha)
+    for r in (add, names, diff):
+        if r.returncode != 0:
+            return None, r.stderr.decode("utf-8", errors="replace").strip()[-300:]
+    files = [n for n in names.stdout.decode("utf-8", errors="replace").split("\0") if n]
+    if files:
+        patch.write_bytes(diff.stdout)
+    return files, None
+
+
+_PROBE_CLEAN = """import os, shutil, stat, sys
+
+def retry(fn, path, _exc):  # 읽기 전용 git 객체. 못 지우는 것은 건너뛰고 나머지를 지운다
+    try:
+        os.chmod(path, stat.S_IWRITE)
+        fn(path)
+    except OSError:
+        pass
+
+for name in sys.argv[1:]:
+    shutil.rmtree(name, onerror=retry)
+"""
+
+
+def remove_probe(base: Path, codex_bin: str = "") -> bool:
+    """make_probe 가 만든 임시 폴더만 지운다. Windows 샌드박스 사용자만 지울 수 있는 폴더가 남으면 그 사용자로 한 번 더 지운다."""
+    clean = [sys.executable, "-B", "-c", _PROBE_CLEAN, str(base)]
+    subprocess.run(clean, stdin=subprocess.DEVNULL, capture_output=True)
+    if base.exists():
+        _as_sandbox_user(base, codex_bin, _PROBE_CLEAN, "tmp", "work")
+        subprocess.run(clean, stdin=subprocess.DEVNULL, capture_output=True)
+    return not base.exists()
+
+
 def build_cmd(args: argparse.Namespace, prompt: str, out: Path, log: Path) -> list[str]:
     exe = [sys.executable, args.bin] if args.bin.endswith(".py") else [args.bin]
     if args.agent == "codex":
-        cmd = [*exe, "exec", "-s", "read-only"]
+        probe = getattr(args, "probe", False)
+        cmd = [*exe, "exec", "-s", "workspace-write" if probe else "read-only"]
+        if probe:  # 사용자 설정이 넓혀 둔 쓰기 폴더 · 네트워크를 이어받지 않는다
+            cmd += ["-c", "sandbox_workspace_write.network_access=false", "-c", "sandbox_workspace_write.writable_roots=[]"]
         if args.model:  # 비었으면 도구 기본 모델 (WO-H242)
             cmd += ["-m", args.model]
         cmd += ["-C", str(args.cwd), "-o", str(out)]
@@ -677,10 +929,12 @@ def build_cmd(args: argparse.Namespace, prompt: str, out: Path, log: Path) -> li
         cmd += ["-c", f"model_reasoning_effort={codex_effort}"]
         return cmd + ["-"]  # 프롬프트는 stdin(프롬프트 파일)으로
     if args.agent == "claude":
+        probe = getattr(args, "probe", False)
+        tools = "Read,Grep,Glob,Edit,Write,Bash" if probe else "Read,Grep,Glob"
+        # 고치기는 사본 안에서만, 명령은 사본 밖에 둔 실행기 하나만 (실행기가 샌드박스로 감싼다)
+        allowed = "Read,Grep,Glob,Edit(./**),Write(./**),Bash(python ../run.py *)" if probe else "Read,Grep,Glob"
         disallowed = [
-            "Bash",
-            "Edit",
-            "Write",
+            *([] if probe else ["Bash", "Edit", "Write"]),
             "NotebookEdit",
             *(f"Read({p.strip()})" for p in getattr(args, "deny_read", []) if p.strip()),
         ]
@@ -694,9 +948,9 @@ def build_cmd(args: argparse.Namespace, prompt: str, out: Path, log: Path) -> li
             "--permission-mode",
             "dontAsk",
             "--tools",
-            "Read,Grep,Glob",
+            tools,
             "--allowedTools",
-            "Read,Grep,Glob",
+            allowed,
             "--disallowedTools",
             ",".join(disallowed),
             "--no-session-persistence",
@@ -704,7 +958,8 @@ def build_cmd(args: argparse.Namespace, prompt: str, out: Path, log: Path) -> li
         if args.effort:
             cmd += ["--effort", args.effort]
         return cmd  # 프롬프트는 닫힌 stdin 으로 전달
-    cmd = [*exe, "-p", AGY_PREAMBLE + prompt, *(["--model", args.model] if args.model else []),
+    probing = getattr(args, "probe", False)
+    cmd = [*exe, "-p", (AGY_PROBE_PREAMBLE if probing else AGY_PREAMBLE) + prompt, *(["--mode", "accept-edits"] if probing else []), *(["--model", args.model] if args.model else []),
            "--print-timeout", print_timeout(args.cap_seconds), "--log-file", str(log)]
     if args.effort:
         cmd += ["--effort", args.effort]
@@ -824,17 +1079,28 @@ def load_s9_exception_section(
                     items = [x for x in exc if isinstance(x, dict)]
                     break
     if not items:
+        gates = doc.get("gates") if isinstance(doc.get("gates"), list) else []
+        ran_g6 = any(
+            isinstance(g, dict)
+            and (g.get("id") == "G6" or isinstance(g.get("mutation"), dict))
+            and (not (g.get("passed") is None and g.get("skipped") is True) or isinstance(g.get("admission"), dict))
+            for g in gates
+        )
+        skipped_g6 = any(
+            isinstance(g, dict)
+            and (g.get("id") == "G6" or isinstance(g.get("mutation"), dict))
+            and g.get("passed") is None
+            and g.get("skipped") is True
+            for g in gates
+        )
         pre_items: list[dict] = []
         adm_base = ""
-        if isinstance(s9_top, dict) and isinstance(s9_top.get("new_tests"), list) and s9_top["new_tests"]:
-            pre_items = [x for x in s9_top["new_tests"] if isinstance(x, dict)]
-            adm_base = str(s9_top.get("admission_base") or "")
-        if not pre_items:
-            gates = doc.get("gates")
-            if isinstance(gates, list) and not any(
-                isinstance(g, dict) and (g.get("id") == "G6" or isinstance(g.get("mutation"), dict))
-                for g in gates
-            ):
+        s9_mode = "g6_skipped" if (not ran_g6 and skipped_g6) else "pre_g6"
+        if not ran_g6:
+            if isinstance(s9_top, dict) and isinstance(s9_top.get("new_tests"), list) and s9_top["new_tests"]:
+                pre_items = [x for x in s9_top["new_tests"] if isinstance(x, dict)]
+                adm_base = str(s9_top.get("admission_base") or "")
+            if not pre_items:
                 for g in gates:
                     if not isinstance(g, dict):
                         continue
@@ -859,17 +1125,23 @@ def load_s9_exception_section(
                     return "", f"사전 검사 실패: --s9-only-test 항목을 게이트 보고서 S9 목록에서 찾을 수 없다: {', '.join(missing_only)}"
             if collect_meta is not None:
                 collect_meta.update({
-                    "mode": "pre_g6",
+                    "mode": s9_mode,
                     "tests": [str(it.get("test") or "").strip() for it in pre_items if str(it.get("test") or "").strip()],
                     "gate_target_sha": gate_target_sha,
                     "gate_dirty": gate_dirty,
                 })
             short_base = adm_base.strip()[:10] if adm_base.strip() else ""
             base_note = f" (기준 커밋 `{short_base}`)" if short_base else ""
+            if s9_mode == "g6_skipped":
+                header = "## S9 검토 필수 확인 — 신규 테스트 · 인용 근거 (G6 변이 검사 안 함)"
+                intro = f"변이 검사(G6)를 건너뛴 일감의 구현 검토 입력입니다. 잠금 전 기준{base_note} 대비 새 테스트 전부와 각 테스트가 인용한 근거입니다."
+            else:
+                header = "## S9 검토 필수 확인 — 앞당긴 검토 신규 테스트 · 인용 근거 (G6 전)"
+                intro = f"G6 변이 검사 전 앞당긴 구현 검토 입력입니다. 잠금 전 기준{base_note} 대비 새 테스트 전부와 각 테스트가 인용한 근거입니다."
             lines = [
-                "## S9 검토 필수 확인 — 앞당긴 검토 신규 테스트 · 인용 근거 (G6 전)",
+                header,
                 "",
-                f"G6 변이 검사 전 앞당긴 구현 검토 입력입니다. 잠금 전 기준{base_note} 대비 새 테스트 전부와 각 테스트가 인용한 근거입니다.",
+                intro,
                 "S9 독립 품질 검토자는 각 테스트의 검증 내용과 인용 근거(`FR-` · `INV-` · `INC-#` · `D-##` · `DEF-##` · `spec.md` 경계 표)의 실질적 관련성을 확인하고, 무관한 ID 차용 우회이면 `수정` 이상으로 지적하세요.",
                 _S9_NO_PASS_RULE,
                 "",
@@ -1514,7 +1786,12 @@ def archive_sent_prompt(archive_dir_str: str, sent_prompt_bytes: bytes, out: Pat
 
 def main() -> int:
     ctx: dict = {}
-    code = _main(ctx)
+    try:
+        code = _main(ctx)
+    finally:
+        probe = ctx.get("probe")
+        if probe is not None and not remove_probe(probe["base"], ctx.get("sandbox_bin", "")):
+            print(f"알림: 시험용 사본을 다 지우지 못했다: {probe['base']}", file=sys.stderr)
     if code == 0 or not ctx.get("quota"):
         return code
     return _quota_fallback(ctx, code)
@@ -1653,6 +1930,10 @@ def _quota_fallback(ctx: dict, code: int) -> int:
         child += ["--deny-read", pat]
     if args.fallback_ok:
         child.append("--fallback-ok")
+    if getattr(args, "probe", False):
+        child += ["--probe", "--sandbox-bin", ctx.get("sandbox_bin") or ""] if ctx.get("sandbox_bin") else ["--probe"]
+    if getattr(args, "redesigned", False):
+        child.append("--redesigned")
     return subprocess.run(child, stdin=subprocess.DEVNULL).returncode
 
 
@@ -1687,6 +1968,11 @@ def _main(ctx: dict) -> int:
     ap.add_argument("--diff-base", default="", help="변경 파일·호출부 요약과 diff 를 사전 첨부할 기준 커밋 (WO-H210)")
     ap.add_argument("--deny-read", action="append", default=[], help="claude 전용 추가 읽기 차단 glob 패턴")
     ap.add_argument("--archive-prompt", default="", help="보낸 지시 전문을 보관할 폴더 경로 (선택, WO-H212)")
+    ap.add_argument("--probe", action="store_true",
+                    help="검토자가 버릴 사본의 probe 브랜치에서 시험을 돌리고 코드를 바꿔 보게 한다 (원본은 읽기 전용, codex CLI 의 샌드박스 필요)")
+    ap.add_argument("--sandbox-bin", default="", help=argparse.SUPPRESS)
+    ap.add_argument("--redesigned", action="store_true",
+                    help="구조를 다시 짠 뒤의 검토: 앞선 판정이 있어도 전수 점검 표를 다시 붙이고 첫 검토로 다룬다 (연속 거부 횟수는 이어진다)")
     ap.add_argument("--prev-status", default=None, help="직전 검토 상태 파일(.status.json) 경로 (미지정 시 파일명 회차 규칙으로 자동 탐색, WO-H236)")
     ap.add_argument("--print-plan", action="store_true")
     ap.add_argument("--agents-config", default="", help="모델 설정 파일 (기본: 이 저장소 config/agents.toml, WO-H242)")
@@ -1725,6 +2011,16 @@ def _main(ctx: dict) -> int:
     if args.deny_read and args.agent != "claude":
         print("인자 오류: --deny-read 는 --agent claude 전용이다", file=sys.stderr)
         return 2
+    if args.probe and args.doc_audit:
+        print("인자 오류: --probe 는 코드 · 시험 검토에만 쓴다", file=sys.stderr)
+        return 2
+    sandbox_bin = args.sandbox_bin or (args.bin if args.agent == "codex" else "")
+    if args.probe and not sandbox_bin:
+        sandbox_bin = fc.find_cli("codex", explicit="").path or ""
+        if not sandbox_bin:
+            print("사전 검사 실패: --probe 는 명령을 가둘 codex CLI 가 필요하다 (모델은 부르지 않는다)", file=sys.stderr)
+            return 2
+    ctx["sandbox_bin"] = sandbox_bin
     for pat in args.deny_read:
         if not pat.strip() or any(ch in pat for ch in (")", "\n", "\r", "\x00")) or pat.strip().startswith("-"):
             print(f"인자 오류: 허용하지 않는 --deny-read 패턴: {pat!r}", file=sys.stderr)
@@ -1875,10 +2171,15 @@ def _main(ctx: dict) -> int:
     else:
         patch_changed_text = _read_bundle_patch_changed_lines(cwd, args.deny_read)
     matrix_sec, matrix_triggers = ("", []) if args.doc_audit else build_exhaustive_matrix_section(prompt, patch_changed_text)
+    if not args.redesigned and (prev_streak or (prev_doc_seen or {}).get("verdict") in ("PASS", "REVISE")):
+        matrix_sec = ""  # 앞선 판정이 있으면 전수 점검은 끝난 것이다. 재검토마다 붙이면 새 조합 찾기가 끝나지 않는다
     ctx["matrix_triggers"] = matrix_triggers
     ctx["declared_high_risk"] = bool(hm is not None and hm.text_declares_high_risk(prompt))
     if matrix_sec:
         composed_prompt = f"{composed_prompt.rstrip()}\n\n{matrix_sec}"
+    if args.redesigned and not args.doc_audit:
+        composed_prompt = (f"{composed_prompt.rstrip()}\n\n## 재설계 뒤의 첫 검토\n\n"
+                           "앞 회차 뒤에 구조를 다시 짰다. 파일 이름의 회차와 상관없이 공통 지시의 첫 검토(r1) 규칙으로 전체를 본다.\n")
     full_prompt = AGY_PREAMBLE + composed_prompt if args.agent == "agy" else composed_prompt
     if args.agent == "agy" and len(full_prompt) > AGY_PROMPT_MAX:
         print(f"사전 검사 실패: 프롬프트가 {AGY_PROMPT_MAX} 자를 넘는다 — 내용을 근거 묶음 파일로 옮기고 경로만 적는다",
@@ -1888,7 +2189,8 @@ def _main(ctx: dict) -> int:
     stderr_path = Path(str(out) + ".stderr.txt")
     status_path = Path(str(out) + ".status.json")
     sent_prompt_path = Path(str(out) + ".prompt.md")
-    artifact_paths = (out, log, stderr_path, status_path, sent_prompt_path)
+    probe_patch = Path(str(out) + ".probe.patch")
+    artifact_paths = (out, log, stderr_path, status_path, sent_prompt_path, probe_patch)
     # 결과와 부속 파일은 실행마다 새 이름: 지난 실행의 로그 · stderr · 보낸 지시가 섞이거나 실패 증거가 덮이지 않게 (r1 F03, WO-H204)
     leftovers = [p for p in artifact_paths if p.exists()]
     if leftovers:
@@ -1914,7 +2216,29 @@ def _main(ctx: dict) -> int:
             print("사전 검사 실패: 이전 실행의 파일이 있다(덮어쓰지 않는다) — 다른 --out 을 쓴다: "
                   + ", ".join(p.name for p in leftovers), file=sys.stderr)
             return 2
+    run_cwd = cwd
+    probe: dict | None = None
+    if args.probe:
+        probe_sha, probe_dirty = _git_head_status(cwd)
+        if probe_sha is None or probe_dirty is not False:
+            print("사전 검사 실패: --probe 는 커밋된 깨끗한 Git 저장소가 필요하다 — 시험을 돌린 내용과 검토한 커밋이 같아야 한다",
+                  file=sys.stderr)
+            return 2
+        if not args.print_plan:
+            probe, probe_err = make_probe(cwd, probe_sha, out.stem, "" if args.agent == "codex" else sandbox_bin)
+            if probe is None:
+                print(f"사전 검사 실패: --probe 사본을 만들 수 없다: {probe_err}", file=sys.stderr)
+                return 2
+            ctx["probe"] = probe
+            run_cwd = args.cwd = probe["work"]
+            composed_prompt = f"{composed_prompt.rstrip()}\n\n" + PROBE_NOTE.format(
+                sha=probe_sha, branch=probe["branch"], origin=cwd, how=PROBE_HOW[args.agent])
+            full_prompt = AGY_PROBE_PREAMBLE + composed_prompt if args.agent == "agy" else composed_prompt
+            if args.agent == "agy" and len(full_prompt) > AGY_PROMPT_MAX:
+                print(f"사전 검사 실패: 프롬프트가 {AGY_PROMPT_MAX} 자를 넘는다 — 요청 글을 줄인다", file=sys.stderr)
+                return 2
     cmd = build_cmd(args, composed_prompt, out, log)
+    args.cwd = cwd
     fallback_list = [f"{a}:{m}" for a, m, _ in hm.fallback_chain(cfg, config_agent)] if hm is not None else []
     if args.print_plan:
         print(json.dumps({"cmd": cmd, "cwd": str(cwd), "model": args.model, "model_source": model_source,
@@ -1926,7 +2250,8 @@ def _main(ctx: dict) -> int:
               file=sys.stderr)
 
     out.parent.mkdir(parents=True, exist_ok=True)
-    head_sha, head_dirty = _git_head_status(cwd)
+    # 사본을 뜬 커밋을 그대로 적는다. 다시 읽으면 그 사이 원본에 생긴 커밋이 검토한 것으로 남는다
+    head_sha, head_dirty = (probe["sha"], False) if probe is not None else _git_head_status(cwd)
     status: dict = {"agent": args.agent, "model": args.model, "cwd": str(cwd), "out": str(out),
                     "model_source": model_source, "effort": args.effort or None,
                     "scope": review_scope, "head_sha": head_sha, "head_dirty": head_dirty,
@@ -1939,6 +2264,7 @@ def _main(ctx: dict) -> int:
                     "cap_seconds": args.cap_seconds, "timed_out": False, "tool_exit": None,
                     "verdict": None, "raw_verdict": None,
                     "fresh_session": True, "matrix_triggers": matrix_triggers, "doc_audit": args.doc_audit or None,
+                    "probe": {"branch": probe["branch"], "base": probe["sha"], "changed": None, "patch": None} if probe else None,
                     "prev_status": prev_status_str, "revise_streak": prev_streak, "advice": None}
     ctx["status"] = status
     sent_prompt_bytes = b""
@@ -2054,17 +2380,7 @@ def _main(ctx: dict) -> int:
             if args.fallback_depth == 0 and isinstance(prev_doc_seen, dict) and prev_doc_seen.get("fallback_depth"):
                 print("알림: 직전 검토는 대체 모델이었고 이번에는 주 모델로 돌아왔다", file=sys.stderr)
             if args.doc_audit:
-                print(f'기록 명령: python harness/mark.py note "문서 감사 {verdict}: {", ".join(args.doc_audit)} ({args.agent}:{args.model or "도구 기본"})" --wo <WO>',
-                      file=sys.stderr)
                 return code
-            print(
-                f'기록 명령: python harness/mark.py review {args.agent} --wo <WO> --round <N> --defects <K> --scope <tests|impl> --from-status "{status_path}"',
-                file=sys.stderr,
-            )
-            print(
-                "참고: --scope impl 기록 시 대상 커밋을 고정하려면 --head <커밋> 을 추가한다.",
-                file=sys.stderr,
-            )
         return code
 
     try:
@@ -2145,7 +2461,10 @@ def _main(ctx: dict) -> int:
                     except Exception:
                         live_state["id"] = ""
                 try:
-                    proc = subprocess.Popen(cmd, cwd=cwd, stdin=stdin, stdout=stdout_fh, stderr=err_fh, **popen_kw)
+                    if probe is not None:
+                        probe_tmp = str(probe["base"] / "tmp")
+                        popen_kw["env"] = {**(popen_kw.get("env") or os.environ), "TEMP": probe_tmp, "TMP": probe_tmp, "TMPDIR": probe_tmp, "PYTHONDONTWRITEBYTECODE": "1"}
+                    proc = subprocess.Popen(cmd, cwd=run_cwd, stdin=stdin, stdout=stdout_fh, stderr=err_fh, **popen_kw)
                 except FileNotFoundError as e:
                     return finish(
                         2,
@@ -2154,11 +2473,20 @@ def _main(ctx: dict) -> int:
                     )
                 except OSError as e:
                     return finish(2, f"실행할 수 없음: {args.bin} ({e.__class__.__name__}: {e})")
+                import threading
+                served = threading.Event()
+                server = threading.Thread(target=_serve_commands, args=(probe, served), daemon=True) if probe is not None and args.agent == "agy" else None
+                if server is not None:
+                    server.start()
                 try:
                     proc.wait(timeout=args.cap_seconds)
                 except subprocess.TimeoutExpired:
                     status["timed_out"] = True
                     kill_tree(proc)
+                finally:
+                    served.set()
+                    if server is not None:
+                        server.join(timeout=200)
             finally:
                 if args.agent == "agy" and stdout_fh is not subprocess.DEVNULL:
                     stdout_fh.close()
@@ -2262,6 +2590,11 @@ def _main(ctx: dict) -> int:
                 "seconds": status["seconds"],
             }
 
+        if probe is not None:
+            probe_files, probe_err = save_probe_patch(probe, probe_patch, ctx["sandbox_bin"])
+            status["probe"].update(changed=probe_files, patch=str(probe_patch) if probe_files else None, error=probe_err,
+                                   left_out=(probe.get("left_out") or [])[:50] or None)
+
         try:
             after = snapshot(cwd)
         except WorkspaceReadError as e:
@@ -2271,6 +2604,8 @@ def _main(ctx: dict) -> int:
         if changed:
             status["changed"] = changed[:50]
             return finish(1, f"작업 폴더 변경 ({len(changed)}): {', '.join(changed[:5])} — 검토자는 읽기만 해야 한다")
+        if probe is not None and status["probe"]["error"]:
+            return finish(1, f"근거 저장 실패: 사본에서 바꾼 내용을 남기지 못했다 — {status['probe']['error']}")
         # 도구 자체가 실패한 경우(종료 코드 ≠ 0 또는 claude is_error)만 한도 초과 대체 후보 (WO-H242 r1 F1)
         ctx["quota_eligible"] = proc.returncode != 0 or bool(
             args.agent == "claude" and isinstance(claude_payload, dict) and claude_payload.get("is_error"))

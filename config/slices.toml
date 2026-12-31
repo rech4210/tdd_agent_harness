@@ -1,5 +1,4 @@
-# 슬라이스 판정 (프로젝트 소유, 사람만 고친다: H10): 작업 지시서 하나가 시스템의 한 조각만 구현할 때의 판정 범위.
-# 범위를 정하는 것은 사람, 판정은 run_gates.py.
+# 일감 목록 (프로젝트 소유). 일감 등록은 리드가 한다. 계약 잠금(locked)과 검사를 느슨하게 하는 override · skip 은 사람만 정한다 (H10).
 #
 # 사용: python harness/run_gates.py --role implementer --base <base> --wo WO-01 --slice WO-01
 #

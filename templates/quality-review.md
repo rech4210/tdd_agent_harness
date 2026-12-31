@@ -10,11 +10,30 @@ S5 명세·시험 검토와 S9 구현 검토에 공통 적용하는 검토자 �
 S5에서는 필수 동작을 놓치는 시험이나 잘못된 기대값을 확인한다. S9에서는 구현이 실제로 잘못된 결과를 내는 경로와 영향을 확인한다. 반려할 때는 위반한 요구사항 또는 보호해야 할 동작, 도달 가능한 입력, 잘못된 결과를 짧게 제시한다. 고침 방향 예시는 참고로만 덧붙이며 특정 구현 방식을 강제하지 않는다. S9 2회차 이상 재검토에서는 직전 지적의 수정마다 재현 테스트 ID 또는 테스트로 잠그지 못하는 이유가 제시되었는지 함께 확인한다.
 
 - **새 세션 원칙**: 검토자는 기본적으로 새 세션으로 실행한다(이전 회차 대화 이어받기 · 포크 없음). 최종 `판정: PASS` 는 항상 새 세션에서만 유효하다.
-- **전수 점검 표 (고위험 변경 한정)**: 변경이 **로그인 · 인증/권한 · 공유 상태 · 비동기/동시성** 처리를 건드릴 때만 1회차(r1)부터 `동작 × 가능한 끼어들기/실패 사건` 점검 표를 작성하고, 확인하지 못한 칸은 `미확인 칸` 목록으로 명시하며, 현재 범위 밖의 발견은 `범위 밖 발견` 으로 분리한다. 이런 영역을 건드리지 않는 단순 변경에는 강제하지 않는다.
-- **첫 회차 전수 점검 · 재검토 집중**: 첫 시험 · 구현 검토(r1)에서는 한 건을 찾았다고 멈추지 말고 요구사항마다 훑어 찾은 문제를 한 번에 모두 적는다. 재검토(r2+)에서는 앞 지적의 해소와 바뀐 부분(연결 경로 포함)에 집중한다.
+- **전수 점검 표 (고위험 변경 · 첫 검토 한정)**: 변경이 **로그인 · 인증/권한 · 공유 상태 · 비동기/동시성** 처리를 건드릴 때만 첫 검토에서 `동작 × 가능한 끼어들기/실패 사건` 점검 표를 작성하고, 확인하지 못한 칸은 `미확인 칸` 목록으로 명시하며, 현재 범위 밖의 발견은 `범위 밖 발견` 으로 분리한다. 재검토에서는 표를 다시 만들지 않는다. 이런 영역을 건드리지 않는 단순 변경에는 강제하지 않는다.
+- **첫 회차 전수 점검 · 재검토 집중**: 첫 시험 · 구현 검토(r1)에서는 한 건을 찾았다고 멈추지 말고 요구사항마다 훑어 찾은 문제를 한 번에 모두 적는다. 재검토(r2+)는 새 문제를 찾는 자리가 아니라 **앞 지적이 풀렸는지, 그 수정이 다른 것을 깨뜨리지 않았는지** 확인하는 자리다(아래 `반려 문턱`).
+- **원인별로 묶어 보고**: 한 곳을 고치면 함께 풀리는 지적은 한 건으로 묶는다. 공통 원인을 한 줄로 쓰고, 그 원인이 드러나는 경로를 아는 대로 모두 적는다. 원인이 다른 지적을 억지로 묶지 않는다.
 - **S9 신규·예외 테스트 근거 확인**: S9 검토 입력에 신규·예외 테스트 인용 근거 점검 표가 붙어 있으면 표에 실린 모든 테스트의 인용 근거를 확인한다. 근거가 확인되지 않았거나 무관한 인용인 테스트가 하나라도 있으면 `확인 필요` 또는 `수정` 으로 지적하고 `판정: PASS` 를 내지 않는다(`판정: REVISE`).
 
 작업 목표에 없는 문법 지원, 가상의 입력 변형, 설계 취향만으로 수정이나 추가 시험을 요구하지 않는다. 지적이 없으면 그대로 승인한다. 지적 건수는 검토 품질의 지표가 아니다.
+
+### 반려 문턱
+
+`차단` · `수정` 은 아래 세 가지를 **모두** 보일 때만 쓴다. 하나라도 못 보이면 `기록` 으로 남기고 반려하지 않는다.
+
+1. **일어날 만하다**: 안내된 정상 절차 그대로, 또는 거기에 흔한 사고 **하나**(중단 · 재시도 · 오타 · 파일 하나 손상 · 동시 실행 등)만 더하면 일어난다. 따로 일어나는 드문 일이 둘 이상 겹쳐야 하거나, 선택 기능을 특이한 순서로 되풀이해야 하거나, 일부러 만든 극단값에서만 나오면 못 미친다.
+2. **피해가 있다**: 사용자가 겪을 잘못된 결과를 말할 수 있다. 막지 않기로 정한 상황의 표시 차이는 해당하지 않는다.
+3. **이번 변경의 책임이다**: 이번 변경이 만들었거나 더 나쁘게 했거나, 이번 작업이 약속한 요구를 어긴다. 전부터 있던 문제는 `범위 밖 발견` 에 적는다.
+
+- 지적마다 재현에 필요한 순서를 적고, 정상 절차에서 벗어난 사건이 몇 개인지 센다.
+- **예외**: 남이 일부러 노릴 수 있는 보안 · 권한 우회와 되돌릴 수 없는 데이터 손실은 1번의 사건 수를 따지지 않는다. 프로젝트 자신의 관리 절차를 본인이 특이한 순서로 돌리는 경우는 보안 우회가 아니다.
+- **시험의 빈틈을 지적할 때**: 있을 법한 잘못된 구현 하나가 **관련 시험 전부**를 통과하고 그 구현이 2번의 피해를 낼 때만 반려한다. 다른 시험이 이미 잡는 빈틈은 `기록` 이다. 시험의 기대값이 명세나 제품의 실제 응답과 다르면 빈틈이 아니라 틀린 시험이므로 `수정` 이다.
+- **재검토(r2+)의 반려 사유는 셋뿐이다**:
+  1. 앞 지적이 그 재현 순서에서 아직 일어난다.
+  2. 앞 지적을 고친 수정이 새 문제를 만들었고, 그 문제가 문턱을 넘는다.
+  3. 수정과 무관하게 새로 찾은 문제가 정상 절차 그대로에서 일어나거나, 위 예외에 들거나, 흔한 사고 하나만으로 잘못된 재개 · 승인 · 종료를 낸다.
+
+  수정 전에도 있던 문제를 앞 지적의 순서에 사건을 더 붙여 찾아낸 것은 1번이 아니라 3번으로 판단한다. 셋에 들지 않으면 `기록` 이다.
 
 ## Common Instructions (English)
 
@@ -23,11 +42,30 @@ You are an independent quality reviewer. Read the goal of this task and its expl
 In S5, check for tests that miss required behavior or assert the wrong expected values. In S9, check for paths where the implementation actually produces wrong results and what the impact is. When rejecting, briefly state the violated requirement or behavior to protect, a reachable input, and the wrong result. Any fix sketch is a non-binding example only and does not mandate a specific implementation. In S9 re-reviews (round 2+), also check whether each fixed finding includes a reproduction test ID or an explicit reason why it cannot be locked by a test.
 
 - **Fresh session principle**: Reviewers run in a fresh session by default (no resume or fork of prior rounds). A final `판정: PASS` is ALWAYS issued from a fresh session.
-- **Exhaustive check matrix (high-risk changes only)**: Only when changes touch **login, auth/permissions, shared state, or async/concurrency** handling, attach an `action × possible interleaving/failure events` check matrix from round 1, explicitly list any unchecked cells, and separate out-of-scope findings from in-scope defects. Do NOT force this matrix on simple changes that do not touch those areas.
-- **Full sweep in round 1 · focused re-reviews**: In the first test or implementation review (r1), do not stop after finding one issue — walk through every requirement and report all findings at once. In re-reviews (r2+), focus on whether prior findings were resolved and on changed code and connected paths.
+- **Exhaustive check matrix (high-risk changes, first review only)**: Only when changes touch **login, auth/permissions, shared state, or async/concurrency** handling, attach an `action × possible interleaving/failure events` check matrix in the first review, explicitly list any unchecked cells, and separate out-of-scope findings from in-scope defects. Do not rebuild the matrix in re-reviews. Do NOT force this matrix on simple changes that do not touch those areas.
+- **Full sweep in round 1 · focused re-reviews**: In the first test or implementation review (r1), do not stop after finding one issue — walk through every requirement and report all findings at once. Re-reviews (r2+) are not for hunting new issues; confirm that **prior findings are resolved and the fixes broke nothing else** (see `Rejection threshold`).
+- **Group findings by cause**: Merge findings that one fix would resolve into a single finding. State the shared cause in one line and list every path you know where it shows. Do not merge findings with different causes.
 - **S9 new/exception test basis check**: When an S9 review input includes a new/exception test cited-basis table, verify the cited basis for every listed test. If any test's basis is unverified or unrelated, report it as `확인 필요` or `수정` and do NOT emit `판정: PASS` (emit `판정: REVISE`).
 
 Do not demand fixes or additional tests solely for syntax support outside the task goal, hypothetical input variations, or design preferences. If there are no findings, approve as is. The number of findings is not a measure of review quality.
+
+### Rejection threshold
+
+Use `차단` or `수정` only when you can show **all three**. Otherwise report it as `기록` and do not reject.
+
+1. **Plausible**: it happens in the documented normal procedure, or with just **one** common mishap added (interruption, retry, typo, one corrupted file, a concurrent run). It falls short if it needs two or more independent rare events, repeated use of an optional feature in an unusual order, or deliberately crafted extreme values.
+2. **Harmful**: you can name the wrong result the user experiences. Display differences in situations the task chose not to block do not count.
+3. **Caused by this change**: this change introduced or worsened it, or it violates a requirement this task promised. Pre-existing problems go under `범위 밖 발견`.
+
+- For each finding, list the reproduction steps and count the events that depart from the normal procedure.
+- **Exception**: security or permission bypasses that someone else could exploit on purpose, and irreversible data loss, are exempt from the event count in item 1. A person running their own project's workflow in an unusual order is not a security bypass.
+- **Reporting a gap in tests**: reject only when one plausible wrong implementation passes **all related tests** and causes the harm in item 2. A gap another test already catches is `기록`. If a test expects something that differs from the spec or the product's real response, it is a wrong test, not a gap: use `수정`.
+- **Re-reviews (r2+) may reject for only three reasons**:
+  1. A prior finding still occurs with its own reproduction steps.
+  2. The fix for a prior finding introduced a new problem, and that problem meets the threshold.
+  3. A newly found problem unrelated to the fix occurs in the normal procedure as is, falls under the exception, or causes a wrong resume, approval or close with just one common mishap.
+
+  If a problem already existed before the fix and was found by adding events to a prior finding's steps, judge it under 3, not 1. Anything outside these three is `기록`.
 
 ## 판정과 출력 계약
 
@@ -48,10 +86,10 @@ Do not demand fixes or additional tests solely for syntax support outside the ta
 
 | 등급 | 뜻 | 판정 연결 |
 |:---|:---|:---|
-| 차단 | 보안·권한·데이터 손실·잘못된 승인이나 종료·자동 재개 등 중대한 위험 또는 핵심 요구사항 위반 | 하나라도 남으면 거부(`판정: REVISE`) |
-| 수정 | 요구사항 위반, 정상 경로 실패, 실질적인 보호 기능 손상 등 반드시 고쳐야 하는 결함 | 하나라도 남으면 거부(`판정: REVISE`) |
+| 차단 | `반려 문턱` 을 넘은 것 중 보안·권한·데이터 손실·잘못된 승인이나 종료·자동 재개 등 중대한 위험 또는 핵심 요구사항 위반 | 하나라도 남으면 거부(`판정: REVISE`) |
+| 수정 | `반려 문턱` 을 넘은 요구사항 위반, 정상 경로 실패, 실질적인 보호 기능 손상 등 반드시 고쳐야 하는 결함 | 하나라도 남으면 거부(`판정: REVISE`) |
 | 권고 | 사소한 표현 차이, 선택적 개선 제안 | 권고·기록만 있으면 승인 가능(`판정: PASS`) |
-| 기록 | 도달 불가 관찰 또는 실제 사용 시 알 가치가 있는 지원 범위 밖 제약 | 권고·기록만 있으면 승인 가능. 사용자가 알아두면 유용한 제약만 `알려진 한계:` 한 줄로 표시(`승인·알려진 한계`, `판정: PASS`) |
+| 기록 | 도달 불가 관찰, `반려 문턱` 에 못 미친 발견, 또는 실제 사용 시 알 가치가 있는 지원 범위 밖 제약 | 권고·기록만 있으면 승인 가능. 사용자가 알아두면 유용한 제약만 `알려진 한계:` 한 줄로 표시(`승인·알려진 한계`, `판정: PASS`) |
 | 확인 필요 | 증거가 부족한 상태. 구체적인 중대 위험이 있는 경우에만 기존 증거와 최소 확인으로 해소하며, 가상의 문법 변형을 확인 과제로 만들지 않음 | 해소 전에는 승인하지 않음(`판정: REVISE`) |
 
 ## 마크다운 · 문서 파싱의 판단 경계
@@ -75,7 +113,7 @@ Do not demand fixes or additional tests solely for syntax support outside the ta
 
 ## 위험도 우회 방지 및 회차 상한
 
-- **위험도 우회 방지**: 보안·권한·데이터 손실·잘못된 승인이나 종료·자동 재개 위험을 서식 문제로 낮추지 않는다. 일정, 수정 비용, 검토 예산 소진은 강등 근거가 될 수 없다. 기존 지적의 기각·강등은 근거를 남긴다.
+- **위험도 우회 방지**: 보안·권한·데이터 손실·잘못된 승인이나 종료·자동 재개 위험을 서식 문제로 낮추지 않는다. 일정, 수정 비용, 검토 예산 소진은 강등 근거가 될 수 없다. `반려 문턱` 에 따라 재현에 필요한 사건 수를 세어 `기록` 으로 두는 것은 강등이 아니라 정상 분류다. 기존 지적의 기각·강등은 근거를 남긴다.
 - **회차 상한과 수렴**: 검토는 기본 3회 예산을 기준으로 진행하되, 수정 회귀 없이 중대 지적이 감소하며 수렴 중일 때는 최대 5회까지 조건부 연장하고 동일 지점 연속 회귀(진동) 시에는 즉시 멈춘다. 재검토 시에는 변경분과 연결 경로에 집중한다.
 - **변이 점수 통과와 검토 근거의 분리**: G6 변이 점수 통과는 검토 근거가 아니다. 변이 점수가 높거나 생존 변이가 없더라도 명세 · 경계 · 호출부 연결 경로를 직접 확인해 독립적으로 판정한다.
 <!-- quality-review:common:end -->
@@ -98,14 +136,6 @@ Do not demand fixes or additional tests solely for syntax support outside the ta
 |:---|:---|:---|
 | 차단 · 수정 | `impact` = `security` · `loss` · `spec`, `reach` = `external` 또는 `internal` | 열림(`open`)이거나 이번 회차에 고쳤으면(`fixed`) `continue` (수렴 시 최대 5회, 비수렴·한도 도달·연속 회귀 진동 시 `escalate`) |
 | 권고 | `impact` = `format` · `other` | 중대 지적이 없으면 `stop` |
-
-### 3. r2·r3 REVISE 시 구조 한계 · 범위 분리 판단
-
-- **r2 REVISE 직후 (재구현 전 필수 판정)**: 같은 구조에 패치·우회 코드를 덧대기 전에 아래 세 가지를 먼저 판정하고 기록한다.
-  1. 현재 구조의 원천 한계인가(예: 라이브 작업 트리 제자리 수정·롤백의 OS/Git 경합(TOCTOU))?
-  2. 문제 축을 원복·분리해 후속 WO로 이관하고, 이미 검증된 범위만 먼저 마감하는 편이 나은가?
-  3. 접근 방식 자체를 전환해야 하는가(예: 격리 워크트리·전용 잠금·계약 단순화)?
-- **r3 REVISE 시점 (기본 예산 한도 도달)**: 중대 지적이 뚜렷이 줄며 수렴 중이고 원인이 1~2건의 단순 수정으로 한정된 경우를 제외하고는 자동으로 r4+를 연장하지 않는다. 비수렴 · 코드 비대화 · 구조 한계 · 동일 지점 연속 회귀(진동)가 보이면 즉시 멈추고 구조 한계와 범위 분리 선택지를 정리해 사용자에게 보고·확인을 받는다.
 | 기록 | `reach` = `unreachable` 또는 `status` = `rejected` | 기록만, 중대 지적이 없으면 `stop` |
 | 확인 필요 (해소 전) | 위험의 `impact` 그대로 · `status` = `open` (중대 위험일 때만 쓰는 등급이므로 대개 `continue`) | 최소 확인으로 해소하면 `fixed` 또는 `rejected` 로 옮긴다 |
 | 알려진 한계만 남음 | 중대 지적 없음 | `stop` (알려진 한계만으로 다음 회차를 열지 않음) |
@@ -118,13 +148,44 @@ Do not demand fixes or additional tests solely for syntax support outside the ta
 
 - 기본 예산은 3회로 두되, 회귀(`regression: true`)가 0건이고 직전 기록 대비 열린 중대 지적 수가 실제로 감소하며 수렴 중일 때만 최대 5회(`--max-budget 5`)까지 조건부 자동 연장을 허용한다.
 - 같은 파일(또는 동일 지점)에서 2회 연속 수정 회귀가 발생하면(진동 회귀) 남은 예산과 관계없이 국소 패치를 즉시 멈추고(`oscillating: true`, `escalate`) 정본 기준으로 재설계하거나 사용자 확인을 받는다.
-- 검토자 교체나 부분 재검토로 회차를 초기화하지 않는다. 기존 필수 게이트, 독립 `PASS`, 사용자 승인 요건은 그대로 유지한다.
+- 검토자 교체나 부분 재검토로 회차를 초기화하지 않는다. 기존 필수 게이트, 독립 `PASS`, 사용자 승인 요건은 그대로 유지한다. 구조를 다시 짠 뒤에는 `review_run.py --redesigned` 로 첫 검토처럼 전체를 다시 보게 하되(전수 점검 표 다시 부착), 연속 거부 횟수는 이어서 센다.
 - **실행 감싸개 연속 거부 경고 (`adapters/tools/review_run.py`):** `--prev-status` 또는 같은 폴더의 직전 회차 파일명(`<prefix>-r<N>[문자].<ext>.status.json`)으로 연속 `REVISE` 횟수를 이어받아 상태 파일에 `prev_status` · `revise_streak` · `advice` 를 기록한다(2~4회 `"redesign"`, 5회 이상 `"ask_user"`, 그 외 `null`). 직전까지 2회 이상 거부됐으면 실행 전에도 경고한다. 종료 코드·판정은 막지 않으며, `PASS` 는 `0` 으로 초기화하고 실패·상한 초과는 직전 값을 이어받으며, 2회차 이상에서 앞선 기록을 찾지 못하면 `null` 로 둔다.
+
+#### r2·r3 REVISE 시 구조 한계 · 범위 분리 판단
+
+- **r2 REVISE 직후 (재구현 전 필수 판정)**: 같은 구조에 패치·우회 코드를 덧대기 전에 아래 세 가지를 먼저 판정하고 기록한다.
+  1. 현재 구조의 원천 한계인가(예: 라이브 작업 트리 제자리 수정·롤백의 OS/Git 경합(TOCTOU))?
+  2. 문제 축을 원복·분리해 후속 WO로 이관하고, 이미 검증된 범위만 먼저 마감하는 편이 나은가?
+  3. 접근 방식 자체를 전환해야 하는가(예: 격리 워크트리·전용 잠금·계약 단순화)?
+- **r3 REVISE 시점 (기본 예산 한도 도달)**: 중대 지적이 뚜렷이 줄며 수렴 중이고 원인이 1~2건의 단순 수정으로 한정된 경우를 제외하고는 자동으로 r4+를 연장하지 않는다. 비수렴 · 코드 비대화 · 구조 한계 · 동일 지점 연속 회귀(진동)가 보이면 즉시 멈추고 구조 한계와 범위 분리 선택지를 정리해 사용자에게 보고·확인을 받는다.
+
+#### 지적을 받은 뒤
+
+- **먼저 거른다**: `차단` · `수정` 지적마다 `반려 문턱` 을 넘는지 직접 확인한다. 못 미치면 근거를 한 줄 남기고 `기록` 으로 둔다. 확인하지 않고 다 고치지 않는다. `확인 필요` 는 거르지 않는다. 필요한 근거를 확인해 해소할 때까지 그대로 둔다.
+- **시험의 빈틈은 돌려서 정한다**: 지적된 잘못된 구현을 저장소 밖 버릴 사본에 넣고 관련 시험을 돌린다(시간에 따라 갈리는 시험은 여러 번). 시험이 떨어지면 빈틈이 아니므로 결과를 근거로 남기고 `기록` 으로 둔다. 통과하면 고친다. 같은 시험이 두 번째로 거부되면 이 실행 없이 다음 회차를 열지 않는다.
+- **재현 시험은 돌려 본 뒤 검토에 보낸다**: 고치기 전 코드에서 의도한 이유로 떨어지고, 버릴 사본에서 임시로 고친 코드로는 통과하는지 확인한다. 읽기만 하는 검토는 틀린 기대값을 놓칠 수 있다.
+- **자리가 아니라 원인을 고친다**: 고치기 전에 같은 원인이 드러나는 다른 경로를 찾아 함께 고친다. 경로마다 조건을 덧붙이게 되면 한 곳에서 정하도록 바꾼다.
+- **같은 원인으로 다시 거부되면 덧대지 않는다**: 위 `r2·r3 REVISE 시` 판정에 따라 범위를 줄이거나 다시 설계하고, 다시 설계했으면 재검토가 아니라 첫 검토부터 다시 받는다(`--redesigned`).
+
+#### 재검토 요청과 시험 실행
+
+- 재검토 요청문에는 앞 지적과 그 재현 순서, 고친 커밋만 적는다. `새 우회 경로가 없는지 엄격하게` 처럼 새 문제를 찾아 달라는 말은 쓰지 않는다.
+- `기록` 은 후속 목록에 한 줄 남기고 이번 작업에서 고치지 않는다. 고치면 그 수정이 다시 검토 대상이 된다.
+- 수정 중에는 관련 시험만 돌리고(상류는 `scripts/selftest_scope.py select`), 전체 시험은 검토 통과 뒤 최종 커밋에서 한 번 돌린다. 여기서 실패해 코드를 고쳤으면 그 차이만 다시 검토받는다.
+
+#### 검토자가 시험을 직접 돌리게 하기 (`--probe`)
+
+- `review_run.py --agent codex --probe` 는 검토할 커밋의 사본을 임시 폴더에 만들고 `probe/` 브랜치에서 검토자가 시험을 돌리고 코드를 바꿔 보게 한다. 원본은 읽기 전용이고 네트워크는 막힌다. 바꾼 내용은 `<결과>.probe.patch` 에 남고 사본은 지워진다.
+- 쓰는 때: 저장 · 충돌 · 재전송 · 동시 실행처럼 읽어서는 확신하기 어려운 동작의 시험 검토, 시험의 빈틈으로 거부된 뒤의 재검토, `확인 필요` 해소. 문구 · 배치 · 문서 검토에는 쓰지 않는다.
+- 지시문에 돌릴 시험 명령과 실행 파일 경로를 적는다. 커밋하지 않은 변경이 있으면 시작하지 않는다.
+- 검토자는 여전히 고친 코드를 제출하지 않는다. `.probe.patch` 는 근거이며 제품에 그대로 적용하지 않는다.
 
 ### 4. 검토 전 검증 및 수정 설계 원칙
 
-- **검토 앞당기기와 단계 순서**: 위험도와 무관하게 `구현 커밋 → G6 을 뺀 필수 관문의 정식 부분 판정(--only <G6 제외, GT 포함>, --feedback 아님, --admission-base <시험 작성 전 커밋(예: 선행 closed 태그 · S4 GT 기준 커밋)> 전달; 공식 H3 순서 B(시험)→C(잠금=base_tag)에서 <기준 태그>^1(B)이나 시험 작성 도중의 중간 커밋은 금지 — 비명시 자동 해석은 0개 계산 시 앞선 S4 GT 불일치를 GT · G6 모두 차단(이전 S4 GT 기록 없는 단독 G6 의 lock_parent 는 경고), 명시 --admission-base 는 S4 GT 대조를 생략하고 우선 적용되어 신규 시험 0개이면서 범위 안 테스트가 이미 모두 있을 때만 차단(선행 closed 태그와 같은 유지보수 기준 제외)하므로 반드시 최초 시험 작성 전 커밋(A) 또는 선행 closed 태그를 지정) → 독립 구현 검토(정식 S9 --scope impl 은 비Git 정적 근거 묶음이 아닌 깨끗한 Git 저장소/워크트리 --cwd 필수) → 통과한 같은 커밋에서 G6 단독 실행 + test_meaning.py s9-input --check-review <검토.status.json> 대조(누락 시험이 있으면 프롬프트에 `## S9 검토 필수 확인` 제목을 손으로 복사하지 말고 `adapters/tools/review_run.py --scope impl --gate-report reports/gate_report.json --s9-only-test <누락 nodeid>` 반복 지정으로 누락 시험만 새 독립 세션에 전달) → 합성 판정으로 종료` 순서로 진행한다. G6 이 몇 분이면 검토와 함께 돌려도 되지만, 같은 작업 폴더에서 병행하면 G6 이 `reports/` 를 갱신해 `review_run.py` 의 쓰기 금지 지문 검사에 걸리므로 병행할 때는 검토용 별도 체크아웃/워크트리를 쓰고 `--gate-report` 는 호출자 CWD 기준 사본 또는 `reports/runs/<pre-g6>.json` 경로로 지정한다(그렇지 않으면 순차 실행). 오래 걸리면 검토 결과를 본 뒤 돌린다(커밋이 바뀌면 그 G6 은 버린다). **조기 S9 와 G6 사이에는 `docs/HANDOFF.md` 를 수정·커밋하지 않는다**(커밋 SHA 가 바뀌어 합성 판정 · `s9-input --check-review` 가 실패하므로 기준 태그 전 S6 또는 합성 판정 뒤 S10 종료 커밋에서만 갱신). 1회차(`r1`) 검토는 요구사항마다 끝까지 훑어 찾은 문제를 한 번에 적고, 2회차(`r2+`)는 앞 지적의 해소와 바뀐 부분 · 연결 경로에 집중한다. 탐색 턴 낭비를 줄이기 위해 `adapters/tools/review_run.py` 의 `--diff-base <기준>` 으로 변경 파일·호출부 역참조·diff 요약을 첨부하고 읽기 전용 저장소 열람을 열어 둔다(`--agent codex` 또는 `--agent claude`).
-- **버그 현상 수용 · 수정 훈수 분리**: 검토자가 찾아낸 실패 현상과 도달 입력은 Red 사례로 확인해 반드시 고치되, 검토자가 덧붙인 수정 방법 아이디어는 정답이 아니므로 그대로 베끼지 않고 전체 생명주기(추가·수정·삭제·이름 변경)를 기준으로 직접 설계한다.
+- **검토 앞당기기와 단계 순서**:
+  - **G6 건너뜀(`mutation_risk` 설정의 `low` · `medium`)**: `구현 커밋 → --only 없는 정식 판정 한 번(G6 자동 건너뜀, passed=null · '변이 검사 안 함' 기록) → 독립 구현 검토(review_run.py --scope impl --gate-report <보고서>, 새 시험 전부와 인용 근거 자동 첨부; 사후 대조 미요구) → 종료` 순서로 짧게 진행한다. S5 시험 검토에서는 **핵심 규칙에 한해** 틀린 구현 1~3개를 넣어 시험이 떨어지는지 확인하고 한 줄로 남기기를 권한다(가능하면 시험을 쓴 세션이 아닌 검토자가 결함을 고른다. 문구 · 배치에는 요구하지 않지만 화면이라도 저장 · 충돌 · 재전송처럼 결과가 달라지는 동작은 포함한다. 새 관문이나 서식 검사로 만들지 않는다).
+  - **G6 실행(`high` · 미분류 · `mutation_risk` 미설정)**: `구현 커밋 → G6 을 뺀 필수 관문의 정식 부분 판정(--only <G6 제외, GT 포함>, --feedback 아님, --admission-base <시험 작성 전 커밋(예: 선행 closed 태그 · S4 GT 기준 커밋)> 전달; 공식 H3 순서 B(시험)→C(잠금=base_tag)에서 <기준 태그>^1(B)이나 시험 작성 도중의 중간 커밋은 금지 — 비명시 자동 해석은 0개 계산 시 앞선 S4 GT 불일치를 GT · G6 모두 차단(이전 S4 GT 기록 없는 단독 G6 의 lock_parent 는 경고), 명시 --admission-base 는 S4 GT 대조를 생략하고 우선 적용되어 신규 시험 0개이면서 범위 안 테스트가 이미 모두 있을 때만 차단(선행 closed 태그와 같은 유지보수 기준 제외)하므로 반드시 최초 시험 작성 전 커밋(A) 또는 선행 closed 태그를 지정) → 독립 구현 검토(정식 S9 --scope impl 은 비Git 정적 근거 묶음이 아닌 깨끗한 Git 저장소/워크트리 --cwd 필수) → 통과한 같은 커밋에서 G6 단독 실행 + test_meaning.py s9-input --check-review <검토.status.json> 대조(누락 시험이 있으면 프롬프트에 `## S9 검토 필수 확인` 제목을 손으로 복사하지 말고 `adapters/tools/review_run.py --scope impl --gate-report reports/gate_report.json --s9-only-test <누락 nodeid>` 반복 지정으로 누락 시험만 새 독립 세션에 전달) → 합성 판정으로 종료` 순서로 진행한다. G6 이 몇 분이면 검토와 함께 돌려도 되지만, 같은 작업 폴더에서 병행하면 G6 이 `reports/` 를 갱신해 `review_run.py` 의 쓰기 금지 지문 검사에 걸리므로 병행할 때는 검토용 별도 체크아웃/워크트리를 쓰고 `--gate-report` 는 호출자 CWD 기준 사본 또는 `reports/runs/<pre-g6>.json` 경로로 지정한다(그렇지 않으면 순차 실행). 오래 걸리면 검토 결과를 본 뒤 돌린다(커밋이 바뀌면 그 G6 은 버린다). **조기 S9 와 G6 사이에는 `docs/HANDOFF.md` 를 수정·커밋하지 않는다**(커밋 SHA 가 바뀌어 합성 판정 · `s9-input --check-review` 가 실패하므로 기준 태그 전 S6 또는 합성 판정 뒤 S10 종료 커밋에서만 갱신). 1회차(`r1`) 검토는 요구사항마다 끝까지 훑어 찾은 문제를 한 번에 적고, 2회차(`r2+`)는 앞 지적의 해소와 바뀐 부분 · 연결 경로에 집중한다. 탐색 턴 낭비를 줄이기 위해 `adapters/tools/review_run.py` 의 `--diff-base <기준>` 으로 변경 파일·호출부 역참조·diff 요약을 첨부하고 읽기 전용 저장소 열람을 열어 둔다(`--agent codex` 또는 `--agent claude`).
+- **버그 현상 수용 · 수정 훈수 분리**: 검토자가 찾아낸 실패 현상 중 `반려 문턱` 을 넘는 것은 Red 사례로 확인해 반드시 고치되, 검토자가 덧붙인 수정 방법 아이디어는 정답이 아니므로 그대로 베끼지 않고 전체 생명주기(추가·수정·삭제·이름 변경)를 기준으로 직접 설계한다.
 - **파생 값 대신 정본(SOT) 직접 계산**: 게이트·판정 로직을 고칠 때 이벤트 로그 숫자나 이름 목록 같은 파생 데이터로 상태를 추정하지 않고 정본(Git 트리 · AST · 설정 파일)에서 직접 계산한다.
 
 ### 5. 범위 밖

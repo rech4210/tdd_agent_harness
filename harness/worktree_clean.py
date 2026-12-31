@@ -933,7 +933,7 @@ def render_text(doc: dict[str, Any]) -> str:
             for item in errors:
                 lines.append(f"  오류: {item['path']} [{item['action']}] — {item['message']}")
     elif counts["safe"] > 0:
-        lines.append("안내: 정리 대상을 미리 보려면 'python harness/cli.py worktree clean' 을 실행하세요.")
+        lines.append("안내: 정리 대상을 미리 보려면 'python harness/worktree_clean.py clean' 을 실행하세요.")
 
     return "\n".join(lines)
 

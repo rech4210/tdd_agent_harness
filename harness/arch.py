@@ -51,16 +51,6 @@ def in_layer(rel_under_src: str, package: str, layer: str) -> bool:
     return rel_under_src == target or rel_under_src.startswith(target.rstrip("/") + "/")
 
 
-def file_in_any_layer(rel_under_src: str, cfg: dict) -> bool:
-    package = cfg.get("package", "")
-    if not package:
-        return True
-    layers = cfg.get("layers", {})
-    if not isinstance(layers, dict):
-        return False
-    return any(in_layer(rel_under_src, package, layer) for layer in layers)
-
-
 def _in_layer(facts: dict, package: str, layer: str) -> bool:
     return in_layer(facts["file"], package, layer)
 

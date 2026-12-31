@@ -14,7 +14,6 @@ import subprocess
 import sys
 
 from adapter_loader import load_adapter
-from constitution import render as render_constitution
 from paths import CONFIG, ROOT
 import textio
 
@@ -55,22 +54,13 @@ def main() -> int:
         record.write_text(head.stdout.strip() + "\n", encoding="utf-8", newline="\n")
         print(f"업그레이드 기준 기록: harness/UPSTREAM = {head.stdout.strip()[:10]}")
 
-    # 헌법 = 설정의 사본 (게이트 GC). 설정을 고칠 때마다 사람이 --write 로 다시 만든다
-    out = ROOT / ".specify" / "memory" / "constitution.md"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(render_constitution(CONFIG), encoding="utf-8", newline="\n")
-    print(f"헌법 생성: {out.relative_to(ROOT).as_posix()}")
-
     print(
         "\n다음 단계\n"
         "  1. python adapters/python/setup_env.py --dry-run\n"
         "     python adapters/python/setup_env.py       환경 설치 및 doctor.py 자동 점검 (macOS/Linux는 python3)\n"
         "     (수동 재점검은 설치된 가상환경 Python으로 harness/doctor.py 실행)\n"
-        "  2. python harness/roles.py --preset <이름> [--slice <ID>]   역할 프리셋 적용 · 에이전트 등록 · 첫 슬라이스 배정 (사람)\n"
-        "  3. specify · clarify → 결정 기록 → 테스트 (docs/sdd-integration.md, docs/slice-lifecycle.md)\n"
-        "  4. 테스트 승인(H3) 뒤 python harness/check_protected_paths.py --write-lock --wo <WO>   (테스트 + 명세 잠금)\n"
-        "  5. python harness/run_gates.py --role implementer --base <기준 커밋> --wo <지시서>\n"
-        "  설정(config/*.toml)을 고치면: python harness/constitution.py --write"
+        "  2. docs/PRODUCT.md 에 목적을 적고, 첫 명세와 config/slices.toml 의 한 칸을 커밋한다\n"
+        "  3. python harness/flow.py start --slice <일감>   (다음은 python harness/step.py --slice <일감>)"
     )
     return 0
 

@@ -11,10 +11,8 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import sys
-import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -147,20 +145,6 @@ def read_events_at(root: Path, skip_corrupt: bool = False) -> list[dict]:
     return _load_events(lroot / "reports" / "events.jsonl", skip_corrupt=skip_corrupt)
 
 
-def default_base_tag(wo: str, root: Path = ROOT) -> str:
-    """config/gates.toml [harness] base_tag 패턴으로 기본 기준 태그 이름을 만든다."""
-    pat = "{compact}-base"
-    gates_path = root / "config" / "gates.toml"
-    if gates_path.is_file():
-        try:
-            h = tomllib.loads(gates_path.read_text(encoding="utf-8")).get("harness", {})
-            if isinstance(h, dict) and isinstance(h.get("base_tag"), str):
-                pat = h["base_tag"]
-        except Exception:
-            pass
-    return pat.format(compact=wo.lower().replace("-", ""), wo=wo)
-
-
 def current_base_tag_record(events: list[dict], wo: str) -> dict | None:
     """원장에서 해당 WO 의 마지막 유효한 base_tag 기록을 반환한다."""
     rec: dict | None = None
@@ -174,25 +158,6 @@ def current_base_tag_record(events: list[dict], wo: str) -> dict | None:
         ):
             rec = e
     return rec
-
-
-def current_base_tag(events: list[dict], wo: str, root: Path = ROOT) -> tuple[str, str | None]:
-    """해당 WO 의 현재 기준 태그와 기록된 커밋 sha 를 반환한다."""
-    rec = current_base_tag_record(events, wo)
-    if rec is not None:
-        sha = rec.get("sha")
-        return rec["tag"].strip(), (sha if isinstance(sha, str) else None)
-    return default_base_tag(wo, root), None
-
-
-def next_base_tag_name(cur_tag: str, pattern_base: str) -> str:
-    """기준 태그 재발급 시 다음 이름(<패턴>-<N>)을 계산한다."""
-    if cur_tag == pattern_base:
-        return f"{pattern_base}-2"
-    m = re.fullmatch(rf"{re.escape(pattern_base)}-([1-9]\d*)", cur_tag)
-    if m:
-        return f"{pattern_base}-{int(m.group(1)) + 1}"
-    return f"{pattern_base}-2"
 
 
 # 기존 원장의 구형 외부 검토 경로 키 호환용 (새 기록은 "remote" 로 통일)

@@ -81,11 +81,12 @@ def register(root: Path | str, env: Mapping[str, str] | None = None) -> Path:
 
 
 def _lead(env: Mapping[str, str]) -> dict[str, str] | None:
-    """일을 맡긴 채팅 세션. 도구가 알려 준 번호만 쓴다."""
+    """일을 맡긴 채팅 세션. 도구가 알려 준 번호만 쓴다. 오케스트레이터 루트 대화를 서브에이전트 ID 보다 먼저 본다."""
     for tool, key in (
         ("codex", "CODEX_THREAD_ID"),
         ("claude", "CLAUDE_CODE_SESSION_ID"),
         ("agy", "AGY_CONVERSATION_ID"),
+        ("agy", "ANTIGRAVITY_ROOT_CONVERSATION_ID"),
         ("agy", "ANTIGRAVITY_CONVERSATION_ID"),
         ("agy", "AGY_SESSION_ID"),
     ):
@@ -229,13 +230,18 @@ def start_run(
             with contextlib.suppress(OSError):
                 register(root, env=used)
         workdir_str = str(Path(workdir).resolve()) if workdir is not None and str(workdir).strip() else None
-        _append(path, {
+        rec: dict[str, object] = {
             "v": 1, "ev": "start", "run": run, "parent": parent, "ts": now_utc(), "tool": tool, "role": role,
             "agent": agent or None, "model": model or None, "effort": effort or None, "wo": wo or None, "round": round_, "task": _clean_text(task), "scope": scope or None,
             "workdir": workdir_str,
             "lead": _lead(used),
             "pid": os.getpid(), "pid_started": process_started(os.getpid()),
-        })
+        }
+        root_conv = (used.get("ANTIGRAVITY_ROOT_CONVERSATION_ID") or "").strip().lower()
+        sub_conv = (used.get("ANTIGRAVITY_CONVERSATION_ID") or "").strip().lower()
+        if SESSION_RE.fullmatch(root_conv) and SESSION_RE.fullmatch(sub_conv) and root_conv != sub_conv:
+            rec["sub_session"] = sub_conv
+        _append(path, rec)
     return run
 
 
@@ -250,6 +256,7 @@ def end_run(
     streak: int | None = None,
     advice: str | None = None,
     reason: str | None = None,
+    skipped: list[str] | None = None,
     env: Mapping[str, str] | None = None,
 ) -> None:
     """start_run 이 적은 바로 그 파일에 끝 한 줄을 덧붙인다. 오류 원문은 note 에 넣지 않는다."""
@@ -258,8 +265,12 @@ def end_run(
         if _disabled(env):
             return
         if path is not None:
-            _append(path, {
+            rec: dict[str, object] = {
                 "v": 1, "ev": "end", "run": run, "ts": now_utc(), "status": status if status in VALID_STATUSES else "fail",
                 "tokens": dict(tokens) if isinstance(tokens, Mapping) else None, "note": _clean_text(note), "prelim": bool(prelim),
                 "failed": failed or [], "streak": streak, "advice": advice, "reason": _clean_text(reason, MAX_REASON_LEN),
-            })
+            }
+            clean_skipped = [str(g).strip() for g in (skipped or []) if isinstance(g, str) and g.strip()]
+            if clean_skipped:
+                rec["skipped"] = clean_skipped
+            _append(path, rec)

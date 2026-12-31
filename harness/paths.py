@@ -23,7 +23,6 @@ SLICES = CONFIG / "slices.toml"
 ROLES = CONFIG / "roles.toml"
 AGENTS = CONFIG / "agents.toml"
 ASSIGNMENTS = CONFIG / "assignments.toml"
-LOCK = CONFIG / "test_lock.json"
 ARCHITECTURE = CONFIG / "architecture.toml"
 
 CACHE_EXCLUDED_DOC_PATHS = frozenset({

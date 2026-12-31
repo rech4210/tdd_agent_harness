@@ -4,7 +4,7 @@
 새 git 저장소를 초기화하며, 프로젝트 틀 문서를 렌더링하고 골격을 만든다.
 
 사용:
-  python harness/new_project.py <대상 폴더> --package <이름> [--roles <프리셋>] [--upstream <주소>] [--commit]
+  python harness/new_project.py <대상 폴더> --package <이름> [--upstream <주소>] [--commit]
 """
 
 from __future__ import annotations
@@ -73,9 +73,7 @@ def _check_git_identity() -> list[str]:
     return []
 
 
-def validate(
-    target_path: Path, package_name: str, roles_preset: str | None, commit: bool = False
-) -> list[str]:
+def validate(target_path: Path, package_name: str, commit: bool = False) -> list[str]:
     errors: list[str] = []
 
     # 검사 ①: 하네스 저장소의 harness · adapters · templates · config · docs 에 커밋 안 된 변경 · 추적 안 된 파일
@@ -110,19 +108,7 @@ def validate(
     if not re.fullmatch(r"[a-z_][a-z0-9_]*", package_name):
         errors.append(f"패키지 이름 '{package_name}' 이 식별자 형식(^[a-z_][a-z0-9_]*$)이 아닙니다")
 
-    # 검사 ⑤: --roles 프리셋 (B3, B8: 값이 주어지면 re.fullmatch 및 HEAD 커밋 내용 검사)
-    if roles_preset is not None:
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", roles_preset):
-            errors.append(f"역할 프리셋 이름 '{roles_preset}' 형식이 올바르지 않습니다 (^[A-Za-z0-9_-]+$)")
-        else:
-            cat_proc = subprocess.run(
-                ["git", "cat-file", "-e", f"HEAD:templates/roles/{roles_preset}/preset.toml"],
-                cwd=HARNESS_ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace"
-            )
-            if cat_proc.returncode != 0:
-                errors.append(f"역할 프리셋 '{roles_preset}' 이 templates/roles 에 없습니다")
-
-    # 검사 ⑥: --commit 옵션 시 git 작성자 설정 사전 확인
+    # 검사 ⑤: --commit 옵션 시 git 작성자 설정 사전 확인
     if commit:
         errors.extend(_check_git_identity())
 
@@ -301,7 +287,6 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="새 프로젝트 만들기")
     ap.add_argument("target", help="대상 폴더 경로")
     ap.add_argument("--package", required=True, help="프로젝트 패키지 이름 (^[a-z_][a-z0-9_]*$)")
-    ap.add_argument("--roles", help="역할 프리셋 이름")
     ap.add_argument("--upstream", help="상류 저장소 주소")
     ap.add_argument("--commit", action="store_true", help="생성 완료 후 첫 커밋")
     args = ap.parse_args()
@@ -309,7 +294,7 @@ def main() -> int:
     target_path = Path(args.target).resolve()
 
     # P1: 먼저 모두 검사
-    errors = validate(target_path, args.package, args.roles, commit=args.commit)
+    errors = validate(target_path, args.package, commit=args.commit)
     if errors:
         for err in errors:
             print(f"오류: {err}", file=sys.stderr)
@@ -371,17 +356,6 @@ def main() -> int:
             print("대상 폴더가 일부만 만들어졌다. 지우고 다시 실행", file=sys.stderr)
             return 1
 
-        # P7: --roles <프리셋> 이 있으면 harness/roles.py --preset <프리셋> 실행 (에이전트 등록 전용)
-        if args.roles:
-            roles_step = subprocess.run(
-                [sys.executable, "harness/roles.py", "--preset", args.roles],
-                cwd=target_path
-            )
-            if roles_step.returncode != 0:
-                print(f"오류: harness/roles.py --preset {args.roles} 실행 실패", file=sys.stderr)
-                print("대상 폴더가 일부만 만들어졌다. 지우고 다시 실행", file=sys.stderr)
-                return 1
-
         # P7.5: --commit 옵션
         if args.commit:
             # 작성자는 사용자 git 설정을 그대로 쓴다. 없으면 커밋이 실패하고 이유를 출력한다 (가짜 작성자를 만들지 않는다)
@@ -421,16 +395,7 @@ def main() -> int:
         "     python adapters/python/setup_env.py --dry-run\n"
         "     python adapters/python/setup_env.py"
     )
-    if not args.roles:
-        next_steps.append(
-            "(선택) 첫 슬라이스 역할 배정 (공통 안내문 AGENTS.md · CLAUDE.md 는 이미 설치됨):\n"
-            "     python harness/roles.py --list\n"
-            "     python harness/roles.py --preset <이름> --slice <ID>"
-        )
-    else:
-        next_steps.append(
-            f"첫 슬라이스 역할 배정: python harness/roles.py --preset {args.roles} --slice <ID>"
-        )
+    next_steps.append("첫 일감: 명세와 config/slices.toml 의 한 칸을 커밋한 뒤 python harness/flow.py start --slice <일감>")
     next_steps.append(
         "(선택) Spec Kit 초기화 (비대화형):\n"
         "     specify init --here --force --non-interactive --integration <연동> --ignore-agent-tools\n"

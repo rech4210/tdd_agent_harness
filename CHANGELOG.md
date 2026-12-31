@@ -2,6 +2,30 @@
 
 `core-v0.6` 이후 사용자에게 의미 있는 변경만 정리했습니다.
 
+## core-v0.9
+
+`core-v0.8` 이후 신뢰성 · 경량화 · 현황판 분리 중심의 변경 사항을 정리했습니다.
+
+### 기본 흐름 단순화 (`build_first`) · 격리 검토
+- **`harness/flow.py` 중심 흐름**: `start → review → verify → close`로 단순화하고, 구현 전 마찰은 줄이면서 `config/gates.toml`에 설정된 필수 게이트(`G1`, `G2`, `G4`, `G5`, `G7` 중 정의된 항목; 기본은 `G1`, `G2`, `G7`)와 새 세션 독립 검토(작고 안전한 변경은 생략 가능, 반려 시 합치기 전 지적을 처리하면 재검토 없이 종료 가능)로 종료를 지킵니다(`G3` 커버리지는 참고 표시).
+- **버릴 사본 검토(`--probe`)**: `adapters/tools/review_run.py`가 임시 사본에서 직접 실행해 보고 판정과 `.status.json` 증거를 남깁니다.
+- **세션 인계(`adapters/tools/handoff.py`)**: 세션·모델 전환 시 저장소 상태와 맥락을 모아 인계 글을 만들고 검증합니다.
+- **옛 절차 정리**: `GA`, `G0`, `GS`, `GT`, `GC`, `G6` 등 제거된 옛 절차 게이트가 기존 `config/gates.toml`에 남아 있으면 `run_gates.py`가 안전하게 건너뛰고 안내합니다. `harness/cli.py`는 제거되었으며 각 스크립트를 직접 호출합니다.
+
+### 소비 저장소 경량화 (파일 165 → 92개)
+- **`selftest` → `tests/` 분리**: 상류 전용 자기 검사·스코프 엔진 64개 파일을 `tests/`로 이동했습니다(공개 내보내기 검사는 상류 도구로 그대로 수행하며 생략하지 않음).
+- **`board` → `board/` 분리**: 현황판 서버와 UI 자산 9개 파일을 `board/`로 이동했습니다(`harness/live_runs.py`는 `harness/` 유지).
+- **복사량 축소**: 소비 저장소 복사 대상(`harness/`, `adapters/`, `templates/`)이 **165개(54,438줄 / 2,702.8KB) → 92개(20,337줄 / 956.2KB)**로 파일 44.2%, 줄 62.6%, 용량 64.6% 줄었습니다. `harness/upgrade.py`가 직전 `harness/UPSTREAM` 기준으로 이전 파일을 자동 정리합니다.
+
+### 작업 현황판 도메인 분리 · 안정화 · 속도 개선
+- **순수 도메인 계층 분리(`board/board_state.py`)**: 파일·네트워크·시계·프로세스 비의존 도메인 계산을 `board/board.py` I/O 어댑터와 분리하고 어댑터 예외 격리를 보강했습니다.
+- **완전성 기반 과거 대기 정리**: 실행 기록 완전성(`is_runs_complete()`, `ended_runs <= started_runs` 포함)을 fail-closed로 판정하고, 실행이 없는 과거 종료 태그 일감만 안전하게 `done`으로 정리합니다.
+- **갱신 최적화**: 탭 캐시(`tabCacheKey`/`tabPayload`), 비활성 탭 일시정지(`document.hidden`), DB 인덱스 캐시로 응답 속도를 개선했습니다.
+- **자기 검사 기록 격리**: 모든 `selftest` 실행 경로에 `HARNESS_LIVE_DIR` 임시 격리를 적용해 사용자 홈 `~/.agent-harness/live` 오염을 막습니다.
+
+### 공개 문서 개편
+- **`README.md` / `README.en.md` 전면 개편**: `core-v0.9` 명령 기준으로 현행화하고, 가상 데모 프로젝트로 캡처한 현황판 스크린샷 3종(`board-items.png`, `board-map.png`, `board-flow.png`)을 추가했습니다.
+
 ## core-v0.8
 
 `core-v0.7` 이후 사용자에게 의미 있는 변경(WO-H251~WO-H314)을 정리했습니다.

@@ -126,7 +126,7 @@ def _clean_role_pairs(data: dict) -> dict[str, str]:
 
 def format_assignments_section(slice_id: str, last_slice: dict | None) -> tuple[str, str]:
     if not isinstance(last_slice, dict) or not last_slice:
-        msg = "# 기존 배정이 없습니다. python harness/roles.py --preset 으로 배정을 설정하세요.\n"
+        msg = "# 기존 배정이 없습니다. config/assignments.toml 은 옛 절차용이라 비워 둬도 된다.\n"
         return msg, ""
 
     role_pairs = _clean_role_pairs(last_slice)
@@ -142,7 +142,7 @@ def format_assignments_section(slice_id: str, last_slice: dict | None) -> tuple[
 
 def format_assignments_from_defaults(slice_id: str, defaults: dict) -> tuple[str, str]:
     if not isinstance(defaults, dict) or not defaults:
-        msg = "# 기본 배정이 없습니다. python harness/roles.py --preset 으로 배정을 설정하세요.\n"
+        msg = "# 기본 배정이 없습니다. config/assignments.toml 은 옛 절차용이라 비워 둬도 된다.\n"
         return msg, ""
 
     role_pairs = _clean_role_pairs(defaults)
@@ -393,7 +393,8 @@ def main() -> int:
         last_slice = list(asg_data.values())[-1] if asg_data else None
         assign_sec, implementer = format_assignments_section(args.slice, last_slice)
 
-    has_impl = bool(implementer.strip())
+    # 잠금이 없는 흐름에서는 잠긴 시험을 전제로 한 지시서를 만들지 않는다 (AGENTS.md 4절)
+    has_impl = bool(implementer.strip()) and harness_settings().get("flow") != "build_first"
 
     # --write 시 대상 파일 중복 검사 (덮어쓰기 금지)
     if args.write:
@@ -434,6 +435,8 @@ def main() -> int:
         stdout_text += f"### work_orders/{args.slice}.md\n{wo_sec}\n"
     else:
         sys.stderr.write(
+            "안내: 다음 — 명세와 이 등록을 커밋하고 " + f"python harness/flow.py start --slice {args.slice}\n"
+            if harness_settings().get("flow") == "build_first" else
             f"안내: implementer 배정이 없어 위임용 작업 지시서 초안(work_orders/{args.slice}.md)을 생성하지 않습니다 (리드 직접 구현).\n"
         )
 

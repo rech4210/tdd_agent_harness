@@ -15,7 +15,7 @@
 ## 변경 제안 (PR)
 
 - **표준 라이브러리만 사용**: 새 외부 의존성을 추가하지 않습니다.
-- **Core 중립성 유지**: `harness/*.py`에는 특정 언어·도구 이름을 넣지 않습니다(`python harness/selftest/check_core_agnostic.py`). 언어별 처리는 `adapters/`에 둡니다.
+- **Core 중립성 유지**: `harness/*.py`에는 특정 언어·도구 이름을 넣지 않습니다(`python tests/selftest/check_core_agnostic.py`). 언어별 처리는 `adapters/`에 둡니다.
 - **형식**: UTF-8 인코딩, LF(`\n`) 줄 끝을 사용합니다.
-- **테스트**: 변경한 실제 동작을 검증하는 자체 검사만 추가·수정하고, 안내 문구 철자만 검사하는 테스트는 만들지 않습니다. 관련 `harness/selftest/check_*.py`를 실행한 결과를 함께 남겨 주세요.
+- **테스트**: 변경한 실제 동작을 검증하는 자체 검사만 추가·수정하고, 안내 문구 철자만 검사하는 테스트는 만들지 않습니다. 관련 `tests/selftest/check_*.py`를 실행한 결과를 함께 남겨 주세요.
 - **라이선스**: 모든 기여는 저장소의 [MIT 라이선스](LICENSE) 아래 배포되는 것에 동의하는 것으로 간주합니다.
