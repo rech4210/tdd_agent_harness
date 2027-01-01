@@ -1,4 +1,4 @@
-![TDD Agent Harness — 젬쨩이 둥근 안경테에 손을 얹고 Git 브랜치와 체크 표시를 바라봅니다](assets/gem-banner.webp)
+![TDD Agent Harness — 젬쨩이 둥근 안경테를 살짝 잡고 어깨 너머로 돌아봅니다](assets/gem-banner.webp)
 
 <p align="center"><b>한국어</b> · <a href="README.en.md">English</a>　 /　 <a href="#2-설치-및-시작">빠른 시작</a> · <a href="#3-첫-기능-만들기">실습</a> · <a href="#4-작업-현황판">현황판</a> · <a href="HOW-IT-WORKS.md">작동 원리</a></p>
 

@@ -1,4 +1,4 @@
-![TDD Agent Harness — Gem touches the rim of her round glasses and glances at a Git branch with a check mark](assets/gem-banner.webp)
+![TDD Agent Harness — Gem looks over her shoulder while adjusting her round glasses](assets/gem-banner.webp)
 
 <p align="center"><a href="README.md">한국어</a> · <b>English</b>　 /　 <a href="#2-quick-start">Quick start</a> · <a href="#3-your-first-feature">Tutorial</a> · <a href="#4-project-board">Board</a> · <a href="HOW-IT-WORKS.md">How it works (Korean)</a></p>
 
