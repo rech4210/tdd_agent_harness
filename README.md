@@ -1,4 +1,4 @@
-![TDD Agent Harness — 젬쨩이 테스트 통과를 알리는 별을 켭니다](assets/gem-banner.webp)
+![TDD Agent Harness — 테스트 통과 표시가 뜬 노트북 뒤에서 젬쨩이 팔짱을 끼고 웃습니다](assets/gem-banner.webp)
 
 <p align="center"><b>한국어</b> · <a href="README.en.md">English</a>　 /　 <a href="#2-설치-및-시작">빠른 시작</a> · <a href="#3-첫-기능-만들기">실습</a> · <a href="#4-작업-현황판">현황판</a> · <a href="HOW-IT-WORKS.md">작동 원리</a></p>
 

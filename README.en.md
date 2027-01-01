@@ -1,4 +1,4 @@
-![TDD Agent Harness — Gem lights up a star as the tests pass](assets/gem-banner.webp)
+![TDD Agent Harness — Gem grins with her arms folded behind a laptop showing a passing check](assets/gem-banner.webp)
 
 <p align="center"><a href="README.md">한국어</a> · <b>English</b>　 /　 <a href="#2-quick-start">Quick start</a> · <a href="#3-your-first-feature">Tutorial</a> · <a href="#4-project-board">Board</a> · <a href="HOW-IT-WORKS.md">How it works (Korean)</a></p>
 
