@@ -71,7 +71,9 @@ def tag(p: Path, name: str, ref: str = "HEAD") -> None:
 
 
 def run(p: Path, *a: str, stdin: str | None = None) -> tuple[int, dict, str]:
-    r = subprocess.run([PY, "harness/resume.py", *a], cwd=p, capture_output=True, text=True, encoding="utf-8",
+    env = dict(os.environ)
+    env.pop("HARNESS_LANG", None)
+    r = subprocess.run([PY, "harness/resume.py", *a], cwd=p, env=env, capture_output=True, text=True, encoding="utf-8",
                        errors="replace", input=stdin)
     doc: dict = {}
     if "--json" in a or "--hook" in a:
@@ -254,6 +256,7 @@ def main() -> int:
 
         def run_b(pr: Path, *a: str, stdin: bytes = b"", enc: str = "cp949") -> tuple[int, bytes]:
             env = {**os.environ, "PYTHONIOENCODING": enc, "PYTHONUTF8": "0"}
+            env.pop("HARNESS_LANG", None)
             r = subprocess.run([PY, "harness/resume.py", *a], cwd=pr, capture_output=True, input=stdin, env=env)
             return r.returncode, r.stdout
 
@@ -264,7 +267,9 @@ def main() -> int:
 
         # H201-01 선점 상호배제: 동시에 여러 실행이 잡아도 하나만
         cq = fresh("race")
-        procs = [subprocess.Popen([PY, "harness/resume.py", "--json", "--claim", f"run-{i}"], cwd=cq,
+        clean_env = dict(os.environ)
+        clean_env.pop("HARNESS_LANG", None)
+        procs = [subprocess.Popen([PY, "harness/resume.py", "--json", "--claim", f"run-{i}"], cwd=cq, env=clean_env,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) for i in range(6)]
         got = []
         for pr_ in procs:
@@ -443,7 +448,7 @@ def main() -> int:
         lockf.write_text("", encoding="utf-8")
         if ccf.exists():
             ccf.unlink()
-        procs = [subprocess.Popen([PY, "harness/resume.py", "--json", "--claim", f"run-r{i}"], cwd=cq,
+        procs = [subprocess.Popen([PY, "harness/resume.py", "--json", "--claim", f"run-r{i}"], cwd=cq, env=clean_env,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) for i in range(6)]
         got = []
         for pr_ in procs:

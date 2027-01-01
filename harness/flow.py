@@ -36,6 +36,7 @@ from adapter_loader import load_adapter  # noqa: E402
 from events import log_event, read_events  # noqa: E402
 
 REQUIRED = ("G1", "G2", "G4", "G5", "G7")  # 가져오기 규칙 · 단위 · 화면(인수) · 통합 시험 · 타입과 정적 검사
+MANDATORY = frozenset({"G1", "G2", "G7"})  # 기본 필수 검사: when 조건이나 SKIP(None) 으로 건너뛸 수 없다
 QUICK = ("G1", "G7")  # 몇 초면 끝나므로 검토를 부르기 전에 먼저 본다
 SHOWN = ("G3",)  # 커버리지: 막지 않고 보여 준다
 WHEN = {"merge": "합치기 전", "use": "실제로 쓰기 전", "someday": "여유 있을 때"}
@@ -251,6 +252,20 @@ def why_not_small(slice_id: str, a: str, b: str) -> str:
     return i18n.t("시험이 약해졌다", "tests appear weakened") if weakened(a, b) else ""
 
 
+_GAMING_EN = {
+    "테스트 건너뛰기": "test skip/xfail marker",
+    "커버리지 제외": "coverage exclusion",
+    "돌연변이 제외": "mutation exclusion",
+    "타입 검사 무시": "type-ignore comment",
+    "린트 무시": "lint-ignore (noqa) comment",
+    "테스트 실행 중인지 감지 (테스트 때만 다르게 동작)": "test-environment detection",
+    "테스트 실행 중인지 감지": "test-environment detection",
+    "변이 실행 중인지 감지 (변이 때만 다르게 동작)": "mutation-environment detection",
+    "예외 삼키기": "swallowed exception",
+    "성질 테스트 예시 수를 한 자리로 축소": "single-digit property-test examples",
+}
+
+
 def weakened(a: str, b: str) -> list[str]:
     """시험이 사라지거나 느슨해진 자리. 막지 않고 알린다: 까닭이 있는 변경인지는 사용자가 정한다."""
     ad = load_adapter()
@@ -266,16 +281,29 @@ def weakened(a: str, b: str) -> list[str]:
         if is_test(f):
             gone = sorted(names(0, f) - kept)
             if gone:
-                out.append(f"`{f}` 에서 시험 {len(gone)}개가 사라졌다: " + ", ".join(gone[:4]) + (" 등" if len(gone) > 4 else ""))
+                more_ko = " 등" if len(gone) > 4 else ""
+                more_en = " etc." if len(gone) > 4 else ""
+                joined = ", ".join(gone[:4])
+                out.append(i18n.t(
+                    f"`{f}` 에서 시험 {len(gone)}개가 사라졌다: {joined}{more_ko}",
+                    f"`{f}` removed {len(gone)} test(s): {joined}{more_en}",
+                ))
             less = sum(bool(claim.search(ln)) for ln in minus) - sum(bool(claim.search(ln)) for ln in plus)
             if less > 0 and not gone:
-                out.append(f"`{f}` 에서 확인하는 줄이 {less}개 줄었다")
+                out.append(i18n.t(
+                    f"`{f}` 에서 확인하는 줄이 {less}개 줄었다",
+                    f"`{f}` has {less} fewer assertion line(s)",
+                ))
         for pat, why, *scope in getattr(ad, "GAMING_PATTERNS", ()):
             if is_test(f) and (scope[:1] == ["non_test"] or why in getattr(ad, "QUIET_IN_TESTS", ())):
                 continue
             n = sum(bool(re.search(pat, ln)) for ln in plus) - sum(bool(re.search(pat, ln)) for ln in minus)
             if n > 0:
-                out.append(f"`{f}` 에 {why} {n}곳이 늘었다")
+                why_en = _GAMING_EN.get(why, why)
+                out.append(i18n.t(
+                    f"`{f}` 에 {why} {n}곳이 늘었다",
+                    f"`{f}` added {n} instance(s) of {why_en}",
+                ))
     return out
 
 
@@ -361,7 +389,8 @@ def cmd_review(args: argparse.Namespace) -> int:
     files = product_changed(base, head)
     if not files:
         raise Stop(i18n.t("시작한 뒤 바뀐 제품 코드나 시험이 없다", "No source or test files changed since start"))
-    quick = [g for g, ok in run_checks(wo, st, QUICK).items() if ok is not True]
+    quick_results = run_checks(wo, st, QUICK, args.slice)
+    quick = [g for g, ok in quick_results.items() if ok is not True]
     if quick:
         qlist = ", ".join(quick)
         raise Stop(i18n.t(
@@ -421,7 +450,7 @@ def cmd_review(args: argparse.Namespace) -> int:
     return 0
 
 
-def run_checks(wo: str, st: dict[str, dict], wanted: tuple[str, ...]) -> dict[str, object]:
+def run_checks(wo: str, st: dict[str, dict], wanted: tuple[str, ...], slice_id: str | None = None) -> dict[str, object]:
     """프로젝트에 있는 검사만 골라 지금 커밋에서 돌리고 결과를 돌려준다."""
     ids = {str(g.get("id")) for g in load_toml("config/gates.toml").get("gate", [])}
     chosen = [g for g in wanted if g in ids]
@@ -429,8 +458,11 @@ def run_checks(wo: str, st: dict[str, dict], wanted: tuple[str, ...]) -> dict[st
         return {}
     head = git("rev-parse", "HEAD")
     before = len(read_events())
-    rc = subprocess.run([sys.executable, "-B", "harness/run_gates.py", "--role", "implementer", "--base", st["start"]["sha"], "--wo", wo,
-                         "--only", ",".join(chosen), "--keep-going"], cwd=ROOT, stdin=subprocess.DEVNULL).returncode
+    cmd = [sys.executable, "-B", "harness/run_gates.py", "--role", "implementer", "--base", st["start"]["sha"], "--wo", wo,
+           "--only", ",".join(chosen), "--keep-going"]
+    if slice_id:
+        cmd += ["--slice", slice_id]
+    rc = subprocess.run(cmd, cwd=ROOT, stdin=subprocess.DEVNULL).returncode
     runs = [e for e in read_events()[before:] if e.get("kind") == "gate_run" and e.get("wo") == wo and head.startswith(str(e.get("head") or "?"))]
     if rc not in (0, 1) or not runs:
         raise Stop(i18n.t(f"검사를 끝내지 못했다 (종료 {rc})", f"Gate checks did not finish (exit {rc})"))
@@ -463,7 +495,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
             f"Already passed at {old['sha'][:9]} with unchanged code/tests; skipping re-run. Next: python harness/flow.py close --slice {args.slice}",
         ))
         return 0
-    skip = untouched(st, need, head)
+    skip = untouched(st, [g for g in need if g not in MANDATORY], head)
     if skip:
         slist = ", ".join(skip)
         print(i18n.t(
@@ -471,11 +503,21 @@ def cmd_verify(args: argparse.Namespace) -> int:
             f"Skipping unrelated gate(s): {slist} (per when in config/gates.toml)",
         ))
         need = [g for g in need if g not in skip]
-    gates = run_checks(wo, st, (*need, *show))
-    bad = [g for g in need if gates.get(g) is not True]
-    log_event("flow", step="verify", wo=wo, sha=head, passed=not bad, gates=gates, skipped=skip or None)
+    gates = run_checks(wo, st, (*need, *show), args.slice)
+    bad = [
+        g for g in need
+        if (gates.get(g) is not True if g in MANDATORY else not (g in gates and (gates.get(g) is True or gates.get(g) is None)))
+    ]
+    skipped_need = [g for g in need if g not in MANDATORY and g in gates and gates.get(g) is None]
+    log_event("flow", step="verify", wo=wo, sha=head, passed=not bad, gates=gates, skipped=sorted({*skip, *skipped_need}) or None)
+    if skipped_need:
+        slist = ", ".join(skipped_need)
+        print(i18n.t(
+            f"건너뛴 검사(조건 미충족 등): {slist}",
+            f"Skipped gate(s) (condition unmet / optional): {slist}",
+        ))
     for g in show:
-        if gates.get(g) is not True:
+        if g in gates and gates.get(g) is not True and gates.get(g) is not None:
             print(i18n.t(
                 f"참고: {g}(커버리지)가 기준에 못 미친다. 막지 않는다",
                 f"Advisory: {g} (coverage) is below target; not blocking",

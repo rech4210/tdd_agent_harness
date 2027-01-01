@@ -193,6 +193,32 @@ def main() -> int:
         code, log = run("check", str(base / "none.md"))
         check("H13 인계 글이 없으면 알기 쉽게 끝난다", code == 2 and "Traceback" not in log, log)
 
+        # H-2 회귀: assignments.toml 없는 build_first 저장소 + HARNESS_LANG=en 혼용 방지
+        bf = make_project(base, "bfproj")
+        (bf / "config").mkdir(exist_ok=True)
+        (bf / "config" / "gates.toml").write_text('[harness]\nflow = "build_first"\nadapter = "python"\n', encoding="utf-8")
+        (bf / "config" / "slices.toml").write_text(
+            '[slice.WO-10]\ntitle = "진행 중인 새 일감"\nfiles = ["src/a.py"]\nrisk = "low"\n'
+            '[slice.WO-11]\ntitle = "끝난 일감"\nfiles = ["src/b.py"]\nrisk = "low"\n',
+            encoding="utf-8",
+        )
+        (bf / "reports").mkdir(exist_ok=True)
+        git(bf, "add", "-A")
+        git(bf, "commit", "-qm", "bf init")
+        git(bf, "branch", "-M", "main")
+        bf_sha = git(bf, "rev-parse", "HEAD")
+        jsonl(bf / "reports" / "events.jsonl", [{"ts": at(10), "kind": "flow", "step": "start", "wo": "WO-10", "slice": "WO-10", "sha": bf_sha}])
+        git(bf, "add", "reports/events.jsonl")
+        git(bf, "commit", "-qm", "bf start")
+        git(bf, "tag", "-a", "wo11-closed", "-m", "done")
+        env_en = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONUTF8": "1", "HARNESS_LIVE_DIR": str(base / "live"), "HARNESS_LANG": "en"}
+        p_bf = subprocess.run([sys.executable, "-B", str(TOOL), "make", "--root", str(bf)], capture_output=True, text=True, encoding="utf-8", env=env_en, timeout=120)
+        bf_path = next((Path(ln.split(": ", 1)[1].strip()) for ln in p_bf.stdout.splitlines() if ln.startswith("인계 글: ")), None)
+        bf_doc = bf_path.read_text(encoding="utf-8") if (p_bf.returncode == 0 and bf_path and bf_path.is_file()) else ""
+        check("H24 assignments.toml 없는 build_first 일감을 모으고 닫힌 태그와 영문 혼용을 막는다",
+              p_bf.returncode == 0 and "진행 중인 새 일감" in bf_doc and "끝난 일감" not in bf_doc
+              and "Commit implementation and key tests" not in bf_doc and "Ready to close" not in bf_doc, p_bf.stdout + p_bf.stderr + bf_doc)
+
     print(f"\n실패 {failed}")
     return 1 if failed else 0
 

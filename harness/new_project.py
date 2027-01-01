@@ -24,6 +24,8 @@ HARNESS_ROOT = Path(__file__).resolve().parents[1]
 OWNED_PATHS = ["harness", "adapters", "templates", "config", "docs"]
 ROOT_FILES = [".gitignore", ".gitattributes"]
 COMMON_ROLE_DIR = Path("templates") / "roles" / "common"
+SKILL_SRC = Path("templates") / "skills"
+SKILL_DESTS = (Path(".claude") / "skills", Path(".agents") / "skills")
 BEGIN = "<!-- harness:roles:begin -->"
 END = "<!-- harness:roles:end -->"
 
@@ -239,6 +241,68 @@ def install_common_role_docs(target_path: Path) -> bool:
         return False
 
 
+def _has_link_part(root: Path, rel: Path) -> bool:
+    """경로가 링크 · 정션을 거치거나 루트 밖으로 풀리면 참 (Windows 정션 포함)."""
+    cur = root
+    isjunction = getattr(os.path, "isjunction", None)
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink() or (callable(isjunction) and isjunction(cur)):
+            return True
+    try:
+        resolved = (root / rel).resolve()
+        expected = root.resolve().joinpath(*rel.parts)
+    except OSError:
+        return True
+    return os.path.normcase(str(resolved)) != os.path.normcase(str(expected))
+
+
+def install_project_skills(target_path: Path, installed_paths: list[str] | None = None) -> bool:
+    """대상 폴더에 이미 복사된 templates/skills/ 스냅샷을 .claude/skills · .agents/skills 에 설치한다."""
+    src_dir = target_path / SKILL_SRC
+    if _has_link_part(target_path, SKILL_SRC):
+        print(f"오류: 스킬 원본 경로가 링크 또는 정션을 거칩니다: {src_dir}", file=sys.stderr)
+        return False
+    if not src_dir.exists():
+        return True
+    if not src_dir.is_dir():
+        print(f"오류: 스킬 원본 경로가 일반 디렉터리가 아닙니다: {src_dir}", file=sys.stderr)
+        return False
+    try:
+        entries = sorted(src_dir.rglob("*"))
+        files: list[Path] = []
+        for entry in entries:
+            rel_full = entry.relative_to(target_path)
+            if _has_link_part(target_path, rel_full):
+                print(f"오류: 스킬 원본에 허용되지 않는 링크 경로가 있습니다: {entry}", file=sys.stderr)
+                return False
+            if entry.is_file():
+                files.append(entry)
+        for src_file in files:
+            rel = src_file.relative_to(src_dir)
+            data = src_file.read_bytes()
+            for dest_root in SKILL_DESTS:
+                dest_rel = dest_root / rel
+                if _has_link_part(target_path, dest_rel):
+                    print(f"오류: 스킬 설치 경로가 링크를 거칩니다: {target_path / dest_rel}", file=sys.stderr)
+                    return False
+                dest = target_path / dest_rel
+                if dest.exists() and not dest.is_file():
+                    print(f"오류: 스킬 설치 대상이 일반 파일이 아닙니다: {dest}", file=sys.stderr)
+                    return False
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if _has_link_part(target_path, dest_rel):
+                    print(f"오류: 스킬 설치 경로가 링크를 거칩니다: {dest}", file=sys.stderr)
+                    return False
+                dest.write_bytes(data)
+                if installed_paths is not None:
+                    installed_paths.append(dest_rel.as_posix())
+        return True
+    except Exception as e:
+        print(f"오류: 프로젝트 스킬 설치 실패: {e}", file=sys.stderr)
+        return False
+
+
 def setup_git_repo(target_path: Path, upstream_arg: str | None) -> bool:
     init_proc = subprocess.run(
         ["git", "init", "-b", "main"], cwd=target_path, capture_output=True, text=True, encoding="utf-8", errors="replace"
@@ -356,6 +420,12 @@ def main() -> int:
             print("대상 폴더가 일부만 만들어졌다. 지우고 다시 실행", file=sys.stderr)
             return 1
 
+        # P7: 복사된 스냅샷의 프로젝트 스킬(templates/skills/)을 .claude/skills · .agents/skills 에 자동 설치
+        installed_skills: list[str] = []
+        if not install_project_skills(target_path, installed_skills):
+            print("대상 폴더가 일부만 만들어졌다. 지우고 다시 실행", file=sys.stderr)
+            return 1
+
         # P7.5: --commit 옵션
         if args.commit:
             # 작성자는 사용자 git 설정을 그대로 쓴다. 없으면 커밋이 실패하고 이유를 출력한다 (가짜 작성자를 만들지 않는다)
@@ -375,6 +445,21 @@ def main() -> int:
                 err = commit_proc.stderr.strip() or commit_proc.stdout.strip()
                 print(f"오류: git commit 실패: {err}", file=sys.stderr)
                 return 1
+            if installed_skills:
+                ls_proc = subprocess.run(
+                    ["git", "ls-tree", "-r", "--name-only", "HEAD"],
+                    cwd=target_path, capture_output=True, text=True, encoding="utf-8", errors="replace"
+                )
+                tracked = set(ls_proc.stdout.splitlines()) if ls_proc.returncode == 0 else set()
+                missing_skills = sorted(set(installed_skills) - tracked)
+                if missing_skills:
+                    print(
+                        "오류: 전역 Git 제외 설정(core.excludesFile) 등으로 프로젝트 스킬이 첫 커밋에서 빠졌습니다: "
+                        + ", ".join(missing_skills),
+                        file=sys.stderr,
+                    )
+                    print("제외 규칙을 확인한 뒤 `git add -f -- <경로>` 로 추가하거나 다시 실행하세요.", file=sys.stderr)
+                    return 1
 
     except Exception as e:
         print(f"오류: {e}", file=sys.stderr)

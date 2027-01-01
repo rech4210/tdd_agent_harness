@@ -436,7 +436,7 @@ const trQuotaWin=w=>!isEn()?String(w||'한도'):(QUOTA_WIN_EN[w]||String(w||'Quo
 const QUOTA_NOTE_EN={
   '이전 값':'Cached value',
   '주간 이전 값 유지':'Weekly cache kept',
-  '실시간 조회 꺼짐 (--live-quota 로 켜기)':'Live lookup off (enable with --live-quota)',
+  '실시간 조회 꺼짐 (--live-quota 또는 HARNESS_BOARD_QUOTA_LIVE=1)':'Live lookup off (use --live-quota or HARNESS_BOARD_QUOTA_LIVE=1)',
   '토큰 만료':'Token expired',
   '로컬 기록':'Local logs',
   'Claude Code 실행 시 갱신':'Run Claude Code to refresh',
@@ -464,6 +464,11 @@ const SYS_TEXT_EN={
   '병합 완료':'Merged',
   '끝남(결과 모름)':'Ended (unknown)',
   '검사를 끝내지 못함':'Gates did not finish',
+  '확인해 주세요':'Action needed',
+  '게이트 판정':'Gate check',
+  '피드백 검사':'Feedback check',
+  '검토':'Review',
+  '문서 감사':'Doc audit',
 };
 const trSysText=s=>{
   const t=String(s==null?'':s);
@@ -477,6 +482,14 @@ const trSysText=s=>{
   if(m)return `${m[1]} subtask(s)`;
   m=t.match(/^이름 없는 일감 \((.+)\)$/);
   if(m)return `Untitled item (${m[1]})`;
+  m=t.match(/^게이트 판정 · (.+)$/);
+  if(m)return `Gate check · ${m[1]}`;
+  m=t.match(/^피드백 검사 · (.+)$/);
+  if(m)return `Feedback check · ${m[1]}`;
+  m=t.match(/^검토 \((.+)\)$/);
+  if(m)return `Review (${m[1]})`;
+  m=t.match(/^문서 감사 \((.+)\)$/);
+  if(m)return `Doc audit (${m[1]})`;
   return t;
 };
 const F=s=>{if(s==null||!Number.isFinite(s))return'–';s=Math.max(0,Math.floor(s));if(isEn())return s<60?s+'s':s<3600?Math.floor(s/60)+'m '+String(s%60).padStart(2,'0')+'s':s<86400?Math.floor(s/3600)+'h '+Math.floor(s%3600/60)+'m':Math.floor(s/86400)+'d';return s<60?s+'초':s<3600?Math.floor(s/60)+'분 '+String(s%60).padStart(2,'0')+'초':s<86400?Math.floor(s/3600)+'시간 '+Math.floor(s%3600/60)+'분':Math.floor(s/86400)+'일'};
@@ -645,14 +658,14 @@ const plainTask=t=>String(t||'').replace(/(?:^| · )WO-[A-Za-z]*\d+[A-Za-z]?(?= 
 const itemsOf=S=>Array.isArray(S.items)?S.items:[];
 const nameOf=(S,wo)=>{const i=itemsOf(S).find(x=>x.wo===wo);return (i&&i.title?trSysText(i.title):'')||(wo?T('이름 없는 일감 ('+wo+')','Untitled item ('+wo+')'):T('일감에 속하지 않은 실행','Unassigned run'))};
 const chartNameOf=(S,wo)=>{const t=S?.chart?.mode==='flow'&&S.chart.titles;if(wo&&t&&typeof t==='object'&&!Array.isArray(t)&&hasOwn(t,wo))return(typeof t[wo]==='string'&&t[wo].trim()?trSysText(t[wo].trim()):'')||T('이름 없는 일감 ('+wo+')','Untitled item ('+wo+')');return nameOf(S,wo)};
-const whyBack=b=>{if(!b)return'';const f=Array.isArray(b.failed)?b.failed:[];return b.reason||f.map(gateWhy).join(' · ')};
+const whyBack=b=>{if(!b)return'';const f=Array.isArray(b.failed)?b.failed:[];return (b.reason?trSysText(b.reason):'')||f.map(gateWhy).join(' · ')};
 const tail=(lead,s)=>s?lead+s:'';
 function itemLine(i){
   const at=stageLabel(i.stage),rd=i.round!=null&&i.round>1?T(' '+i.round+'회차',' round '+i.round):'',back=whyBack(i.returned);
   if(i.state==='done')return['ok',T('끝났어요','Done')];
   if(i.state==='waiting')return['unk',T('답을 기다려요 · ','Waiting for reply · ')+at];
   if(i.state==='running')return['run',isEn()?(at+rd+(i.returned?' · returned from '+stageLabel(i.returned.stage)+tail(': ',back):' in progress')):(at+rd+' 중'+(i.returned?' · 지난번 '+stageLabel(i.returned.stage)+'에서 되돌아옴'+tail(': ',back):''))];
-  if(i.state==='stuck')return['bad2',T(at+'에서 멈췄어요','Stuck at '+at)+tail(' · ',i.trouble||'')];
+  if(i.state==='stuck')return['bad2',T(at+'에서 멈췄어요','Stuck at '+at)+tail(' · ',i.trouble?trSysText(i.trouble):'')];
   if(i.state==='returned')return['bad2',isEn()?('Returned from '+stageLabel(i.returned.stage)+(i.returned.times>1?' ('+i.returned.times+'x)':'')+tail(' · ',back)):(stageLabel(i.returned.stage)+'에서 '+(i.returned.times>1?i.returned.times+'번 연속 ':'')+'되돌아옴'+tail(' · ',back))];
   if(i.state==='ended_unknown')return['unk',T('끝남(결과 모름)','Ended (unknown)')];
   if(i.unknown)return['unk',T(at+' 중에 끝을 확인하지 못함','End unconfirmed during '+at)];
@@ -929,6 +942,16 @@ function applyStaticLang(){
   if($('map-lbl-all'))$('map-lbl-all').textContent=T('이름 전체','All labels');
   if($('map-lbl-active'))$('map-lbl-active').textContent=T('진행 중만','Active only');
   if($('map-lbl-off'))$('map-lbl-off').textContent=T('접기','Hide');
+  const mapSegs=document.querySelectorAll('#map .map-seg');
+  if(mapSegs[0])mapSegs[0].setAttribute('aria-label',T('볼 일감','Items to show'));
+  if(mapSegs[1])mapSegs[1].setAttribute('aria-label',T('일감 이름 표시','Item labels'));
+  if($('map-pager'))$('map-pager').setAttribute('aria-label',T('지도 쪽 넘기기','Map pagination'));
+  if($('map-prev')){$('map-prev').setAttribute('aria-label',T('이전 쪽','Previous page'));$('map-prev').setAttribute('title',T('이전 쪽','Previous page'));}
+  if($('map-next')){$('map-next').setAttribute('aria-label',T('다음 쪽','Next page'));$('map-next').setAttribute('title',T('다음 쪽','Next page'));}
+  if($('map-page')){const mp=$('map-page').textContent.match(/(\d+)\s*\/\s*(\d+)/);if(mp)$('map-page').textContent=T(mp[1]+' / '+mp[2]+'쪽','Page '+mp[1]+' / '+mp[2]);}
+  if($('metro'))$('metro').setAttribute('aria-label',T('작업 단계','Workflow stages'));
+  if($('clk')&&$('clk').textContent==='불러오는 중…'&&isEn())$('clk').textContent='Loading…';
+  if($('clk')&&$('clk').textContent==='Loading…'&&!isEn())$('clk').textContent='불러오는 중…';
   const mh=document.querySelector('#map .map-hint');
   if(mh)mh.textContent=T('중심에서 멀수록 여러 바퀴 · 이름을 누르면 한 구역만 밝아져요','Further from center = more rounds · Click a label to spotlight');
   if($('play'))$('play').textContent=playing?T('Ⅱ 일시 정지','Ⅱ Pause'):T('▶ 다시 보기','▶ Replay');
@@ -950,7 +973,7 @@ function renderUI(S){
   const todoEl=$('todo');
   const old=Boolean(o&&o.old),noEv=(S.unread||[]).includes('events'),noRun=(S.unread||[]).includes('runs');
   todoEl.className=o?(old?'on old':'on'):askStreak?'on':'';
-  const oTitle=o?(isEn()?(NEXT_WAIT_EN.get(String(o.stage||''))||o.title||'Action needed'):(o.title||'확인해 주세요')):'';
+  const oTitle=o?(isEn()?(NEXT_WAIT_EN.get(String(o.stage||''))||trSysText(o.title)||'Action needed'):(o.title||'확인해 주세요')):'';
   todoEl.querySelector('h2').textContent=o?(old?T(`오래 기다리는 일이 ${todos.length}개 있어요: `,`${todos.length} waiting item(s): `):'')+oTitle:askStreak?T(`${sk.count}번 연속 되돌아왔어요. 계속할지 정해 주세요`,`Returned ${sk.count}x in a row. Decide whether to continue`):noEv?T('할 일을 확인하지 못했어요','Could not check pending items'):T('지금 하실 일은 없어요','Nothing waiting on you');
   const pEl=todoEl.querySelector('p');
   if(o){
@@ -1360,7 +1383,7 @@ function runReason(r){
     return base?`${base} (${skText})`:skText;
   }
   if(note&&!BARE_NOTES.has(note)){
-    const msg=logSay(note);
+    const msg=trSysText(logSay(note));
     return skText?`${msg} · ${skText}`:msg;
   }
   const fallback=r.back?T('이유가 기록되지 않았어요','No reason recorded'):'';
@@ -1371,7 +1394,7 @@ function spark(S,r,style='',dim='',last=false){
   const color=busy?'var(--sky)':r.back?'var(--bad)':(r.state==='unknown'||r.state==='ended_unknown')?'#788ba9':
     r.state!=='ok'?'var(--warn)':r.stage==='build'?'#bbcae6':'var(--ok)';
   const label=[chartNameOf(S,r.wo),stageLabel(r.stage),roleLabel(r.role),runOutcome(r)[0],parseIso(r.started)!=null&&stamp(r.started)].filter(Boolean).join(' · ');
-  const time=last&&r.started?new Date(r.started).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit',hour12:false}):'';
+  const time=last&&r.started?new Date(r.started).toLocaleTimeString(isEn()?'en-US':'ko-KR',{hour:'2-digit',minute:'2-digit',hour12:false}):'';
   const size=busy?15:r.back?11:r.role==='gate'?8:10;
   return `<button type="button" class="spark ${busy?'busy':''} ${bright?'bright':''} ${dim}" data-run="${E(r.run)}"
     aria-label="${E(label)}" aria-pressed="${picked===r.run}"

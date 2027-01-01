@@ -129,7 +129,7 @@ def _sqlite_ro_connection(db: Path):
                     conn.close()
             return
 
-        with tempfile.TemporaryDirectory(prefix="harness-agy-ro-") as snap_dir:
+        with tempfile.TemporaryDirectory(prefix="harness-agy-ro-", ignore_cleanup_errors=True) as snap_dir:
             snap_root = Path(snap_dir)
             snap_db = snap_root / db.name
             snap_wal = snap_root / wal.name
@@ -274,13 +274,11 @@ def _query_cli_title(sid: str) -> str | None:
 def find_title(sid: str) -> str | None:
     """CLI DB 를 먼저 찾고, 없으면 앱 DB(자기 자신 → 루트 대화 순)에서 제목을 읽는다."""
     low = str(sid or "").strip().lower()
-    if not low:
+    if not low or _disabled():
         return None
     cli_title = _query_cli_title(low)
     if cli_title:
         return cli_title
-    if _disabled():
-        return None
     rows, parents = _load_app_index()
     rec = rows.get(low)
     if rec:

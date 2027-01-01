@@ -215,22 +215,28 @@ def _shell_sq(s: str) -> str:
 def doctor() -> list[tuple[str, bool, str]]:
     """도구 설치 점검 (harness/doctor.py 가 부른다). 판정이 아니라 환경 확인이다."""
     import importlib.util
-    import subprocess
+
+    try:
+        import i18n as _i18n
+
+        _t = _i18n.t
+    except Exception:
+        _t = lambda ko, _en: ko  # noqa: E731
 
     out: list[tuple[str, bool, str]] = []
     for mod in ("pytest", "hypothesis", "pytest_cov", "pytest_timeout"):
-        out.append((f"Python 모듈 {mod}", importlib.util.find_spec(mod) is not None, ""))
+        out.append((_t(f"Python 모듈 {mod}", f"Python module {mod}"), importlib.util.find_spec(mod) is not None, ""))
     scripts = Path(sys.executable).parent
     for tool in ("mypy", "xenon", "bandit"):
         found_local = any((scripts / n).is_file() for n in (tool, tool + ".exe"))
         if found_local:
-            out.append((f"도구 {tool}", True, str(scripts)))
+            out.append((_t(f"도구 {tool}", f"Tool {tool}"), True, str(scripts)))
         else:
             found_path = shutil.which(tool)
             if found_path:
-                out.append((f"도구 {tool}", True, found_path))
+                out.append((_t(f"도구 {tool}", f"Tool {tool}"), True, found_path))
             else:
-                out.append((f"도구 {tool}", False, f"{scripts}, PATH"))
+                out.append((_t(f"도구 {tool}", f"Tool {tool}"), False, f"{scripts}, PATH"))
     return out
 
 

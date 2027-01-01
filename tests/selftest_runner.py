@@ -65,6 +65,7 @@ _LIVE_BOARD_TESTS = frozenset({
 def _child_env(base_env: dict[str, str], test_name: str, live_dir: Path | None = None) -> dict[str, str]:
     """실행 기록 오염 방지: 항상 시험별 임시 HARNESS_LIVE_DIR 를 강제하고, 비보드 시험은 비활성화한다."""
     child = dict(base_env)
+    child.pop("HARNESS_LANG", None)
     if live_dir is not None:
         child["HARNESS_LIVE_DIR"] = str(live_dir)
     if test_name not in _LIVE_BOARD_TESTS:

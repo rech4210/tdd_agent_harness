@@ -195,14 +195,102 @@ def project_cases(base: Path, up: Path, results: list[tuple[str, bool, str]]) ->
                     and block((proj / "AGENTS.md").read_text(encoding="utf-8")) == [common_agents]
                     and block((proj / "CLAUDE.md").read_text(encoding="utf-8")) == [common_claude],
                     ""))
+    skill_src = proj / "templates" / "skills"
+    skill_files = sorted(f for f in skill_src.rglob("*") if f.is_file()) if skill_src.is_dir() else []
+    skill_bad = []
+    for sf in skill_files:
+        rel = sf.relative_to(skill_src)
+        for dest_root in (".agents/skills", ".claude/skills"):
+            dst = proj / dest_root / rel
+            if not dst.is_file() or dst.read_bytes() != sf.read_bytes():
+                skill_bad.append(f"{dest_root}/{rel.as_posix()}")
+    global_leaks = [
+        f"{d}/{g}"
+        for d in (".agents/skills", ".claude/skills")
+        for g in ("harness-install", "harness-new-repo")
+        if (proj / d / g).exists()
+    ]
+    results.append(("N08c 프로젝트 스킬(.agents/skills · .claude/skills) 자동 설치 · 전역 스킬 제외",
+                    bool(skill_files) and not skill_bad and not global_leaks,
+                    f"files={len(skill_files)} bad={skill_bad} leaks={global_leaks}"))
+
+    # 충돌 경로 가드: 대상에 디렉터리가 있으면 조용히 넘기지 않고 실패
+    col_root = base / "skill_collision"
+    (col_root / "templates" / "skills" / "handoff").mkdir(parents=True)
+    (col_root / "templates" / "skills" / "handoff" / "SKILL.md").write_text("ok\n", encoding="utf-8")
+    (col_root / ".agents" / "skills" / "handoff" / "SKILL.md").mkdir(parents=True)
+    sys.path.insert(0, str(ROOT / "harness"))
+    import new_project as _np  # noqa: E402
+    col_ok = not _np.install_project_skills(col_root)
+    results.append(("N08d 스킬 설치 대상 비일반 파일 충돌 → 거부", col_ok, f"returned_false={col_ok}"))
+
+    # Codex r1 회귀: 링크/정션 탈출 차단 및 끊어진 원본 정션 거부
+    import os as _os
+    outside = base / "outside_skill"
+    outside.mkdir()
+    outside_file = outside / "SKILL.md"
+    outside_file.write_text("ORIGINAL\n", encoding="utf-8")
+
+    def _make_link(link_path: Path, target_dir: Path) -> bool:
+        if _os.name == "nt":
+            rp = subprocess.run(["cmd", "/c", "mklink", "/J", str(link_path), str(target_dir)], capture_output=True, text=True)
+            return rp.returncode == 0
+        try:
+            link_path.symlink_to(target_dir, target_is_directory=True)
+            return True
+        except OSError:
+            return False
+
+    junc_root = base / "skill_junction"
+    (junc_root / "templates" / "skills" / "handoff").mkdir(parents=True)
+    (junc_root / "templates" / "skills" / "handoff" / "SKILL.md").write_text("NEW\n", encoding="utf-8")
+    (junc_root / ".agents" / "skills").mkdir(parents=True)
+    link_made = _make_link(junc_root / ".agents" / "skills" / "handoff", outside)
+    if link_made:
+        junc_refused = not _np.install_project_skills(junc_root)
+        outside_untouched = outside_file.read_text(encoding="utf-8") == "ORIGINAL\n"
+        results.append(("N08e 설치 대상 링크/정션 → 거부 및 외부 파일 보존", junc_refused and outside_untouched,
+                        f"refused={junc_refused} untouched={outside_untouched}"))
+
+    broken_root = base / "skill_broken_src"
+    (broken_root / "templates").mkdir(parents=True)
+    gone_target = base / "nonexistent_skills_target"
+    gone_target.mkdir()
+    broken_made = _make_link(broken_root / "templates" / "skills", gone_target)
+    if broken_made:
+        gone_target.rmdir()
+        broken_refused = not _np.install_project_skills(broken_root)
+        results.append(("N08f 끊어진 templates/skills 링크/정션 → 거부", broken_refused, f"refused={broken_refused}"))
+
+    # Codex r1 회귀: 전역 core.excludesFile 이 .agents/.claude 를 무시할 때 --commit 은 실패해야 한다
+    excl_file = base / "global_excludes"
+    excl_file.write_text(".agents/\n.claude/\n", encoding="utf-8")
+    excl_proj = base / "proj_excl"
+    env_excl = {
+        **_os.environ,
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "core.excludesFile",
+        "GIT_CONFIG_VALUE_0": str(excl_file),
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
+    p_excl = subprocess.run([PY, "harness/new_project.py", str(excl_proj), "--package", "demo_app", "--commit"],
+                            cwd=up, env=env_excl, capture_output=True, text=True, encoding="utf-8")
+    results.append(("N08g 전역 gitignore 로 스킬이 첫 커밋에서 빠지면 거부",
+                    p_excl.returncode == 1 and "스킬이 첫 커밋에서 빠졌습니다" in p_excl.stderr,
+                    p_excl.stdout + p_excl.stderr))
 
     # 받기: 첫 커밋 뒤 upgrade 가 그대로 돈다 (상류와 이력이 이어지지 않아도)
     git_identity(proj)
     sh(proj, "git", "add", "-A")
     sh(proj, "git", "commit", "-qm", "init")
     p = sh(proj, PY, "harness/upgrade.py", "--remote", "upstream", "--ref", "main", "--dry-run", check=False)
-    results.append(("N09a 생성 직후 upgrade --dry-run → 바뀔 것 없음", p.returncode == 0 and "바뀔 것 없음" in p.stdout,
-                     p.stdout + p.stderr))
+    results.append(("N09a 생성 직후 upgrade --dry-run → 바뀔 것 없음 (스킬 추가 없음)",
+                    p.returncode == 0 and "바뀔 것 없음" in p.stdout
+                    and "A\t.agents/skills" not in p.stdout and "A\t.claude/skills" not in p.stdout,
+                    p.stdout + p.stderr))
     shutil.rmtree(up / "harness" / "__pycache__", ignore_errors=True)
     shutil.rmtree(up / "templates" / "project" / "__pycache__", ignore_errors=True)
     (up / "templates" / "project" / "junk.pyc").unlink(missing_ok=True)
@@ -376,8 +464,10 @@ def main() -> int:
 
         fake_py = base / "empty_bin" / "python"
         fake_py.parent.mkdir(parents=True, exist_ok=True)
-        with patch.object(py_ad.sys, "executable", str(fake_py)), \
+        with patch.dict(os.environ, {}, clear=False), \
+                patch.object(py_ad.sys, "executable", str(fake_py)), \
                 patch.object(py_ad.shutil, "which", side_effect=lambda name: f"/fake/bin/{name}" if name in ("mypy", "xenon", "bandit") else None):
+            os.environ.pop("HARNESS_LANG", None)
             doc_rows = py_ad.doctor()
         tool_map = {r[0]: r for r in doc_rows if r[0].startswith("도구 ")}
         results.append((

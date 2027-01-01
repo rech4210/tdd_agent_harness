@@ -8,7 +8,16 @@
 
 코드를 짠 AI의 말만 믿지 않습니다. **하네스가 대화 밖에서 테스트와 품질 검사를 직접 돌려 확인**하고, 위험하거나 규모가 큰 변경은 **다른 새 AI 세션이 격리된 사본에서 실행해 보며 허점을 한 번 더 잡습니다.** 다 통과했다는 표가 올라오면 합칠지만 정하세요.
 
-`core-v0.9` · Python 3.12+ · Git 2.28+ · [MIT](LICENSE)
+`core-v1.0` · Python 3.12+ · Git 2.28+ · [MIT](LICENSE)
+
+이름은 하네스지만 흔히 떠올리는 에이전트 실행기나 멀티에이전트 프레임워크와는 결이 다릅니다. 평소 쓰던 코딩 에이전트 옆에 붙어 결과물을 검사하는 **테스트·품질 검증기**입니다.
+
+| 구분 | 대표적인 도구 | 맡는 역할 |
+|:---|:---|:---|
+| **코딩 에이전트** | Claude Code · Codex · Antigravity · Cursor | 요구사항을 받아 코드를 짜고 파일을 직접 고침 |
+| **에이전트 프레임워크** | LangGraph · CrewAI · AutoGen | 여러 AI의 프롬프트·도구 호출·대화 흐름을 코드로 엮음 |
+| **모델 벤치마크** | SWE-bench · Inspect AI · Promptfoo | 문제집으로 모델 자체의 성능을 채점함 |
+| **`tdd_agent_harness`** | **이 프로젝트** | **쓰던 코딩 에이전트가 만든 코드를 대화 밖 테스트·구조 검사·새 세션 격리 검토로 검증함** |
 
 ## 1. 어떻게 지키나요?
 
@@ -103,9 +112,9 @@ source .venv/bin/activate
 
 검토 세션이 수정 요청을 내더라도 에이전트가 합치기 전 지적만 고쳐 기록하고 바로 필수 검사로 넘어가므로 같은 검토를 되풀이하지 않습니다.
 
-### 쓰다 보면 찾게 되는 스킬 5가지
+### 쓰다 보면 찾게 되는 스킬 6가지
 
-스킬 파일을 도구 폴더(`skills/global/*` → `~/.agents/skills/`, `templates/skills/*` → 프로젝트의 `.agents/skills/` · `.claude/skills/`)에 넣어 두면 슬래시 명령이나 말로 바로 부를 수 있습니다. 에이전트에게 *"하네스 스킬 등록해 줘"* 라고 시켜도 됩니다.
+새 프로젝트(`new_project.py`)를 만들면 프로젝트 스킬(`templates/skills/*`)이 `.agents/skills/`와 `.claude/skills/`에 자동으로 설치됩니다. 전역 스킬(`skills/global/*`)만 `~/.agents/skills/`에 한 번 등록해 두면 어느 폴더에서나 부를 수 있습니다.
 
 | 스킬 | 이럴 때 부릅니다 | 안내 |
 |:---|:---|:---|
@@ -114,6 +123,7 @@ source .venv/bin/activate
 | `/handoff` | 다른 모델이나 새 세션으로 갈아타면서 지금까지 한 일과 막힌 맥락을 넘길 때 | [SKILL.md](templates/skills/handoff/SKILL.md) |
 | `/harness-models` | 역할별 에이전트 모델·강도(effort)·대체 모델을 확인하거나 바꿀 때 | [SKILL.md](templates/skills/harness-models/SKILL.md) |
 | `/harness-info` | 아무것도 바꾸지 않고 지금 검사 규칙이나 막힌 이유만 물어볼 때 | [SKILL.md](templates/skills/harness-info/SKILL.md) |
+| `/harness-refactor` | **명시 호출 전용** — 구조 진단과 `G1`·`G7` 리팩토링을 직접 요청할 때 *(일상 대화에서는 자동 실행되지 않음)* | [SKILL.md](templates/skills/harness-refactor/SKILL.md) |
 
 <details>
 <summary><b>내부 동작이 궁금하다면</b>　수동 4파일 예제 · 에이전트가 뒤에서 치는 명령 · 게이트 목록</summary>
@@ -231,11 +241,11 @@ python -c "import sys; sys.path.insert(0, 'board'); import board; board.serve('.
 <details>
 <summary>이미 만든 프로젝트에 하네스 업데이트 적용하기</summary>
 
-`my-project`에서 에이전트에게 *"상류 `core-v0.9` 기준으로 하네스 업그레이드 미리보기 해 줘"* 라고 시키거나 직접 아래를 실행하세요.
+`my-project`에서 에이전트에게 *"상류 `core-v1.0` 기준으로 하네스 업그레이드 미리보기 해 줘"* 라고 시키거나 직접 아래를 실행하세요.
 
 ```bash
-python harness/upgrade.py --remote upstream --ref core-v0.9 --dry-run
-python harness/upgrade.py --remote upstream --ref core-v0.9
+python harness/upgrade.py --remote upstream --ref core-v1.0 --dry-run
+python harness/upgrade.py --remote upstream --ref core-v1.0
 ```
 
 ![내 프로젝트와 하네스 원본 폴더의 구성 및 업데이트 방향](assets/structure.ko.svg)

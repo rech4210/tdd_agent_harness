@@ -8,7 +8,16 @@ Just describe what you want in plain language. No CLI flags to memorize and no e
 
 Instead of trusting the coding agent’s word, **the harness runs tests and quality checks outside the chat**, and on risky or larger changes **a fresh AI session runs the code in an isolated copy to catch missed holes**. Once everything passes, you decide when to merge.
 
-`core-v0.9` · Python 3.12+ · Git 2.28+ · [MIT](LICENSE)
+`core-v1.0` · Python 3.12+ · Git 2.28+ · [MIT](LICENSE)
+
+Despite “harness” in the name, this is not an agent runtime or multi-agent SDK. Think of it as a **test and verification gatekeeper** that sits beside the coding agent you already use.
+
+| Category | Well-known examples | Primary role |
+|:---|:---|:---|
+| **Coding agents** | Claude Code · Codex · Antigravity · Cursor | Write code and edit files from your prompts |
+| **Agent frameworks** | LangGraph · CrewAI · AutoGen | Orchestrate prompts, tool loops, and multi-agent graphs |
+| **Eval harnesses** | SWE-bench · Inspect AI · Promptfoo | Benchmark model capability on offline test suites |
+| **`tdd_agent_harness`** | **This project** | **Verifies code from your existing agent via out-of-chat tests, static gates, and isolated fresh-session review** |
 
 ## 1. How it works
 
@@ -103,9 +112,9 @@ No task IDs or CLI scripts needed. Guided by `AGENTS.md`, your agent registers t
 
 If the review session requests changes, your agent fixes and logs pre-merge findings and moves straight to verification — no endless review loops.
 
-### Five skills you’ll reach for as you go
+### Six skills you’ll reach for as you go
 
-Copy global skills (`skills/global/*`) to `~/.agents/skills/` and project skills (`templates/skills/*`) to `.agents/skills/` or `.claude/skills/` in your project — or just tell your agent *"register the harness skills"*.
+`new_project.py` automatically installs the project skills (`templates/skills/*`) into both `.agents/skills/` and `.claude/skills/`. Register the global skills (`skills/global/*`) once in `~/.agents/skills/` to invoke them from any folder.
 
 | Skill | When to use it | Guide |
 |:---|:---|:---|
@@ -114,6 +123,7 @@ Copy global skills (`skills/global/*`) to `~/.agents/skills/` and project skills
 | `/handoff` | Switch models or sessions without losing repo state and what already failed | [SKILL.md](templates/skills/handoff/SKILL.md) |
 | `/harness-models` | Check or change per-role agent models, effort levels, and fallbacks | [SKILL.md](templates/skills/harness-models/SKILL.md) |
 | `/harness-info` | Ask what a gate rule or config option does without changing anything | [SKILL.md](templates/skills/harness-info/SKILL.md) |
+| `/harness-refactor` | **Explicit invocation only** — run structural diagnosis and safe `G1`/`G7` refactoring *(never auto-triggers on casual remarks)* | [SKILL.md](templates/skills/harness-refactor/SKILL.md) |
 
 <details>
 <summary><b>Curious what runs under the hood?</b>　4-file manual walkthrough, agent commands & gate list</summary>
@@ -231,11 +241,11 @@ In **Flow**, drag the timeline slider left to see exactly where a task bounced b
 <details>
 <summary>Upgrade an existing project</summary>
 
-Inside `my-project`, ask your agent *"preview upgrading the harness from upstream `core-v0.9`"*, or run:
+Inside `my-project`, ask your agent *"preview upgrading the harness from upstream `core-v1.0`"*, or run:
 
 ```bash
-python harness/upgrade.py --remote upstream --ref core-v0.9 --dry-run
-python harness/upgrade.py --remote upstream --ref core-v0.9
+python harness/upgrade.py --remote upstream --ref core-v1.0 --dry-run
+python harness/upgrade.py --remote upstream --ref core-v1.0
 ```
 
 ![Project and upstream folders and the direction of updates](assets/structure.en.svg)

@@ -1410,6 +1410,65 @@ setImmediate(() => {
             self.assertEqual(cx["used_pct"], 42.0)
             self.assertEqual(cx["local_tokens"], 1500)
 
+    def test_q19_codex_tail_expand_recovers_rate_limits_behind_token_only_event(self) -> None:
+        """L-4: >4 MiB file with rate_limits at -5 MiB and a newer token-only event near EOF still recovers rate_limits."""
+        now = datetime(2026, 12, 28, 4, 0, 0, tzinfo=timezone.utc)
+        reset_ts = int((now + timedelta(hours=3)).timestamp())
+        with tempfile.TemporaryDirectory() as td:
+            codex_dir = Path(td) / "codex"
+            sess = codex_dir / "sessions" / "2026" / "12" / "28"
+            sess.mkdir(parents=True)
+            log_file = sess / "rollout-expand.jsonl"
+            rl_line = json.dumps({
+                "type": "event_msg",
+                "timestamp": "2026-12-28T03:40:00Z",
+                "payload": {
+                    "type": "token_count",
+                    "info": {"total_token_usage": {"input_tokens": 1000, "output_tokens": 200}},
+                    "rate_limits": {"primary": {"used_percent": 55.0, "window_minutes": 300, "resets_at": reset_ts}},
+                },
+            }) + "\n"
+            tok_only_line = json.dumps({
+                "type": "event_msg",
+                "timestamp": "2026-12-28T03:55:00Z",
+                "payload": {
+                    "type": "token_count",
+                    "info": {"total_token_usage": {"input_tokens": 2000, "output_tokens": 500}},
+                },
+            }) + "\n"
+            junk_line = '{"type":"assistant","note":"' + ("x" * 1000) + '"}\n'
+            with log_file.open("wb") as fh:
+                fh.write(rl_line.encode("utf-8"))
+                fh.write((junk_line * 5000).encode("utf-8"))
+                fh.write(tok_only_line.encode("utf-8"))
+
+            with _isolated_home(td, {"HARNESS_BOARD_QUOTA_DISABLE": None, "CODEX_HOME": str(codex_dir)}):
+                res = board_quota.read_quota(
+                    now=now,
+                    use_cache=False,
+                    fetchers={"claude_live": lambda _t: (0, None), "agy_live": lambda _b: (-1, None)},
+                )
+            cx = {p["id"]: p for p in res["providers"]}["codex"]
+            self.assertTrue(cx["available"])
+            self.assertEqual(cx["used_pct"], 55.0)
+            self.assertEqual(cx["local_tokens"], 2500)
+
+    def test_q20_board_cli_live_quota_flag(self) -> None:
+        """H-5: board/board.py accepts --live-quota and forwards requested_live_quota=True to serve()."""
+        with (
+            mock.patch.dict(os.environ, {}, clear=False),
+            mock.patch.object(board, "serve", return_value=0) as m_serve,
+        ):
+            os.environ.pop("HARNESS_BOARD_QUOTA_LIVE", None)
+            rc = board.main([".", "--live-quota", "--no-open", "--port", "4799"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(os.environ.get("HARNESS_BOARD_QUOTA_LIVE"), "1")
+            m_serve.assert_called_once_with(".", open_browser=False, ports=(4799,), requested_live_quota=True, allow_port_fallback=False)
+        # Occupied explicit port returns exit 2 instead of silently jumping to a random port
+        with mock.patch.object(board, "_find_open", return_value=None), mock.patch.object(board, "make_server", side_effect=OSError("in use")):
+            rc2 = board.serve(".", open_browser=False, ports=(4799,), allow_port_fallback=False)
+            self.assertEqual(rc2, 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

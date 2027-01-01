@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" role="img" aria-label="core-v0.9 build_first 작업 흐름. 시작, 구현 및 커밋, 새 세션 격리 검토(--probe, 작은 안전 변경 생략 가능), 세션 밖 전체 검사(필수 게이트), 종료 및 병합의 5단계로 진행된다. 반려나 실패 시 구현 및 커밋으로 돌아간다." font-family="'Noto Sans KR','Apple SD Gothic Neo','Malgun Gothic','Segoe UI',system-ui,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" role="img" aria-label="core-v1.0 build_first 작업 흐름. 시작, 구현 및 커밋, 새 세션 격리 검토(--probe, 작은 안전 변경 생략 가능), 세션 밖 전체 검사(필수 게이트), 종료 및 병합의 5단계로 진행된다. 반려나 실패 시 구현 및 커밋으로 돌아간다." font-family="'Noto Sans KR','Apple SD Gothic Neo','Malgun Gothic','Segoe UI',system-ui,sans-serif">
 <defs>
 <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1b1828"/><stop offset=".65" stop-color="#33264a"/><stop offset="1" stop-color="#6b3a58"/></linearGradient>
 <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#fff6e6"/></marker>

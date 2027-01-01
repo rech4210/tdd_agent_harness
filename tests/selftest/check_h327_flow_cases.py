@@ -29,13 +29,19 @@ open(out, "w", encoding="utf-8").write("| 번호 | 등급 |\n" + rows + "\n판�
 open(out + ".status.json", "w").write(json.dumps({"verdict": mode, "session_id": "rev-1", "seconds": 3}))
 """
 FAKE_GATES = r"""
-import os, sys
+import json, os, sys
 sys.path.insert(0, "harness")
 from events import log_event
 a = sys.argv; ids = a[a.index("--only") + 1].split(",")
 bad = os.environ.get("FAKE_BAD", "").split(",")
+skip = set(os.environ.get("FAKE_SKIP", "").split(",")) - {""}
+raw = json.loads(os.environ.get("FAKE_RAW_GATES") or "{}")
+seen_file = os.environ.get("FAKE_GATE_SEEN")
+if seen_file:
+    open(seen_file, "w", encoding="utf-8").write(json.dumps(a))
 if "none" not in bad:
-    log_event("gate_run", wo=a[a.index("--wo") + 1], gates={g: g not in bad for g in ids}, passed=not set(ids) & set(bad), only=ids)
+    gates = {g: (raw[g] if g in raw else (None if g in skip else (g not in bad))) for g in ids}
+    log_event("gate_run", wo=a[a.index("--wo") + 1], gates=gates, passed=all(v is True or v is None for v in gates.values()), only=ids)
 """
 
 
@@ -64,7 +70,9 @@ def main() -> int:
         seen = base / "seen.json"
 
         def run(*args: str, tool: str = "flow", **env: str) -> tuple[int, str]:
-            e = {**os.environ, "HOME": str(base / "home"), "USERPROFILE": str(base / "home"), "PYTHONUTF8": "1", "FAKE_SEEN": str(seen), **env}
+            base_env = dict(os.environ)
+            base_env.pop("HARNESS_LANG", None)
+            e = {**base_env, "HOME": str(base / "home"), "USERPROFILE": str(base / "home"), "PYTHONUTF8": "1", "FAKE_SEEN": str(seen), **env}
             p = subprocess.run([sys.executable, "-B", f"harness/{tool}.py", *args], cwd=repo, capture_output=True, text=True, encoding="utf-8", env=e, timeout=60)
             return p.returncode, p.stdout + p.stderr
 
@@ -230,6 +238,53 @@ def main() -> int:
             fh.write(json.dumps({"ts": "2026-12-01T00:00:00Z", "kind": "test_lock", "wo": "WO-09"}) + "\n")
         c1, o1 = run("start", "--slice", "WO-09")
         check("L15 기존 절차로 시작한 일감은 섞지 않는다", c1 == 2 and "옛 절차" in o1, o1)
+        # H-3 회귀: --slice 전달과 SKIP(None) 처리 (G5 SKIP 통과, G2 SKIP 차단, G3 SKIP 참고 문구 미출력)
+        gate_seen = base / "gate_seen.json"
+        (repo / "config/slices.toml").open("a", encoding="utf-8").write('[slice.WO-29]\nrisk = "low"\n[slice.WO-30]\nrisk = "low"\n')
+        git(repo, "commit", "-qam", "register skip slices")
+        run("start", "--slice", "WO-29")
+        (repo / "src/screen/29.py").write_text("S29 = 1\n", encoding="utf-8")
+        git(repo, "add", "src/screen/29.py")
+        git(repo, "commit", "-qm", "work29")
+        c_rev, o_rev = run("review", "--slice", "WO-29", FAKE_GATE_SEEN=str(gate_seen))
+        rev_args = json.loads(gate_seen.read_text(encoding="utf-8")) if gate_seen.exists() else []
+        c_ver, o_ver = run("verify", "--slice", "WO-29", FAKE_GATE_SEEN=str(gate_seen), FAKE_SKIP="G5,G3")
+        ver_args = json.loads(gate_seen.read_text(encoding="utf-8")) if gate_seen.exists() else []
+        check("L29 review/verify 가 --slice 를 run_gates.py 에 전달하고 G5·G3 SKIP(None) 을 실패로 오인하지 않는다",
+              c_rev == 0 and "--slice" in rev_args and "WO-29" in rev_args
+              and c_ver == 0 and "--slice" in ver_args and "WO-29" in ver_args
+              and "커버리지" not in o_ver and "건너뛴 검사" in o_ver, (rev_args, ver_args, o_rev, o_ver))
+        run("start", "--slice", "WO-30")
+        (repo / "src/30.py").write_text("S30 = 1\n", encoding="utf-8")
+        git(repo, "add", "src/30.py")
+        git(repo, "commit", "-qm", "work30")
+        c_g2, o_g2 = run("verify", "--slice", "WO-30", FAKE_SKIP="G2")
+        check("L30 G2 가 SKIP(None) 이면 verify 는 반드시 막힌다", c_g2 == 1 and "G2" in o_g2, o_g2)
+        # Codex r2 회귀: G1·G7 SKIP(None) 차단 및 G2 의 when 건너뛰기 불가
+        c_g1_rev, o_g1_rev = run("review", "--slice", "WO-30", FAKE_SKIP="G1")
+        c_g7_ver, o_g7_ver = run("verify", "--slice", "WO-30", FAKE_SKIP="G7")
+        check("L31 G1·G7 이 SKIP(None) 이면 review·verify 모두 반드시 막힌다",
+              c_g1_rev == 2 and "G1" in o_g1_rev and c_g7_ver == 1 and "G7" in o_g7_ver, (o_g1_rev, o_g7_ver))
+        g_txt = g.read_text(encoding="utf-8")
+        g.write_text(g_txt.replace('id = "G2"', 'id = "G2"\nwhen = ["src/screen/**"]'), encoding="utf-8")
+        (repo / "config/slices.toml").open("a", encoding="utf-8").write('[slice.WO-31]\nrisk = "low"\n')
+        git(repo, "commit", "-qam", "register mandatory when regression")
+        run("start", "--slice", "WO-31")
+        (repo / "src/31.py").write_text("S31 = 1\n", encoding="utf-8")
+        git(repo, "add", "src/31.py")
+        git(repo, "commit", "-qm", "work31")
+        c_mw, o_mw = run("verify", "--slice", "WO-31", FAKE_BAD="G2")
+        skip_lines = [ln for ln in o_mw.splitlines() if "상관없어" in ln]
+        check("L32 G2 에 when 이 있어도 건너뛰지 않고 실패하면 막힌다",
+              c_mw == 1 and "G2" in o_mw and all("G2" not in ln for ln in skip_lines), o_mw)
+        # Codex r3 회귀: 선택 게이트(G5) 결과가 bool/None 이 아닌 숫자 0·1 이면 verify 가 반드시 막힌다
+        (repo / "src/screen/31.py").write_text("S31 = 2\n", encoding="utf-8")
+        git(repo, "add", "src/screen/31.py")
+        git(repo, "commit", "-qm", "trigger G5 with malformed value")
+        c_r0, o_r0 = run("verify", "--slice", "WO-31", FAKE_RAW_GATES='{"G5": 0}')
+        c_r1, o_r1 = run("verify", "--slice", "WO-31", FAKE_RAW_GATES='{"G5": 1}')
+        check("L33 G5 결과가 bool·None 이 아닌 숫자 0·1 이면 verify 는 반드시 막힌다",
+              c_r0 == 1 and "G5" in o_r0 and c_r1 == 1 and "G5" in o_r1, (o_r0, o_r1))
 
     print(f"\n실패 {failed}")
     return 1 if failed else 0

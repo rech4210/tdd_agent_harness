@@ -31,4 +31,4 @@
 - 쉽게 바꿀 수 있는 것은 단순한 쪽으로 정하고 한 줄로 알린다. 사용자가 겪는 결과가 달라지는 것은 선택마다 생길 일을 적어 묻고, 기다리는 동안 나머지를 한다.
 - 답은 `reports/decisions.md` 의 `D-##` 와 명세에 적는다.
 
-모델은 `config/agents.toml` 과 사용자의 말을 따른다(`/harness-models`). 하네스가 궁금하면 `/harness-info`.
+모델은 `config/agents.toml` 과 사용자의 말을 따른다(`/harness-models`). 하네스가 궁금하면 `/harness-info`. 구조·게이트 리팩토링은 사용자가 `/harness-refactor` 를 명시 호출했을 때만 진행한다.

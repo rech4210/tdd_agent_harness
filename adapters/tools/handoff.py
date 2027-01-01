@@ -37,6 +37,7 @@ os.environ["GIT_OPTIONAL_LOCKS"] = "0"  # git status 가 색인을 고쳐 쓰지
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "harness"))
 import flow  # noqa: E402
+import i18n  # noqa: E402
 import live_runs  # noqa: E402
 import resume  # noqa: E402
 from events import ledger_root, read_events_at  # noqa: E402
@@ -110,8 +111,10 @@ def fill_tree(tree: dict, main_sha: str) -> dict:
 
 def stage_of(tree: dict, wo: str) -> dict | None:
     with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
-        p = subprocess.run([sys.executable, "-B", "harness/step.py", "--slice", wo, "--json"], cwd=tree["path"],
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=30)
+        env = dict(os.environ)
+        env.pop("HARNESS_LANG", None)
+        p = subprocess.run([sys.executable, "-B", "harness/step.py", "--slice", wo, "--json", "--lang", "ko"], cwd=tree["path"],
+                           env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=30)
         d = json.loads(p.stdout)
         if d.get("stage") != "closed":
             return {"wo": (d.get("evidence") or {}).get("wo") or wo, "slice": wo, "stage": d.get("stage"), "next": d.get("next"), "blockers": d.get("blockers") or [],
@@ -125,20 +128,46 @@ def own_branch(branch: str, wo: str) -> bool:
     return re.search(rf"(?:^|/){key}(?:$|[-_/])", branch.lower()) is not None
 
 
-def assigned_slices(tree: Path) -> tuple[dict[str, str], set[str]]:
-    """(닫히지 않은 일감 → 제목, 닫힌 일감). status 가 없으면 다른 도구처럼 닫히지 않은 것으로 본다."""
+def _compact_wo(wo: str) -> str:
+    return wo.lower().replace("-", "")
+
+
+def assigned_slices(tree: Path, closed_tags: set[str] | None = None, closed_events: set[str] | None = None) -> tuple[dict[str, str], set[str]]:
+    """(닫히지 않은 일감 → 제목, 닫힌 일감). slices.toml 과 assignments.toml 을 함께 읽는다(WO-H329 build_first 호환)."""
     import tomllib
     out: dict[str, str] = {}
     closed: set[str] = set()
+    tags_lc = closed_tags or set()
+    events_lc = {x.lower() for x in (closed_events or set())}
+    slices: dict = {}
     with contextlib.suppress(OSError, ValueError):
-        titles = {}
-        with contextlib.suppress(OSError, ValueError):
-            titles = tomllib.loads((tree / "config/slices.toml").read_text(encoding="utf-8")).get("slice", {})
-        for wo, row in tomllib.loads((tree / "config/assignments.toml").read_text(encoding="utf-8")).get("slice", {}).items():
-            if isinstance(row, dict) and row.get("status") == "closed":
-                closed.add(wo)
-            elif isinstance(row, dict):
-                out[wo] = str((titles.get(wo) or {}).get("title") or "")
+        data = tomllib.loads((tree / "config/slices.toml").read_text(encoding="utf-8")).get("slice", {})
+        if isinstance(data, dict):
+            slices = data
+    assignments: dict = {}
+    with contextlib.suppress(OSError, ValueError):
+        data = tomllib.loads((tree / "config/assignments.toml").read_text(encoding="utf-8")).get("slice", {})
+        if isinstance(data, dict):
+            assignments = data
+    for wo, row in assignments.items():
+        if isinstance(row, dict) and row.get("status") == "closed":
+            closed.add(wo)
+        elif isinstance(row, dict):
+            out[wo] = str((slices.get(wo) or {}).get("title") or "")
+    for wo, row in slices.items():
+        if not isinstance(row, dict):
+            continue
+        is_closed = (
+            wo in closed
+            or row.get("status") == "closed"
+            or f"{_compact_wo(wo)}-closed" in tags_lc
+            or wo.lower() in events_lc
+        )
+        if is_closed:
+            closed.add(wo)
+            out.pop(wo, None)
+        elif wo not in out:
+            out[wo] = str(row.get("title") or "")
     return out, closed
 
 
@@ -182,30 +211,42 @@ def main_branch(root: Path) -> str:
 
 def collect(root: Path) -> dict:
     require_repo(root)
+    i18n.set_lang("ko")  # handoff 문서는 한국어 서식을 유지한다 (HARNESS_LANG=en 혼용 방지)
     root = ledger_root(root.resolve())
     main = main_branch(root)
     main_sha = git(root, "rev-parse", main) or "HEAD"
+    tags = set((git(root, "tag", "--list") or "").lower().split())
+    events, note = [], None
+    try:
+        events = read_events_at(root, skip_corrupt=True)
+    except Exception as e:  # 원장이 없거나 깨져도 나머지는 넘긴다
+        note = f"원장을 읽지 못했다: {type(e).__name__}"
+    closed_events: set[str] = set()
+    for e in events:
+        if e.get("kind") == "flow" and e.get("wo"):
+            wo = str(e["wo"])
+            if e.get("step") == "close":
+                closed_events.add(wo)
+            elif e.get("step") == "start":
+                closed_events.discard(wo)
     with ThreadPoolExecutor(8) as ex:
         trees = list(ex.map(lambda t: fill_tree(t, main_sha), list_trees(root)))
         jobs: dict[str, dict] = {}
         titles: dict[str, str] = {}
         closed: set[str] = set()
         for t in trees:
-            opened, done = assigned_slices(Path(t["path"]))
+            opened, done = assigned_slices(Path(t["path"]), closed_tags=tags, closed_events=closed_events)
             closed |= done
             for wo, title in opened.items():
                 titles.setdefault(wo, title)
                 # 전용 가지의 작업 폴더가 그 일감의 자리다(여럿이면 최근 것). 없으면 먼저 나온 폴더(주 폴더)
                 if wo not in jobs or (own_branch(t["branch"], wo) and not (own_branch(jobs[wo]["branch"], wo) and jobs[wo]["when"] >= t["when"])):
                     jobs[wo] = t
+        for wo in closed:
+            jobs.pop(wo, None)
         stages = [s for s in ex.map(lambda kv: stage_of(kv[1], kv[0]), jobs.items()) if s]
     for s in stages:
         s["title"] = titles.get(s["slice"], "")
-    events, note = [], None
-    try:
-        events = read_events_at(root, skip_corrupt=True)
-    except Exception as e:  # 원장이 없거나 깨져도 나머지는 넘긴다
-        note = f"원장을 읽지 못했다: {type(e).__name__}"
     last, seen = {}, {}
     for e in events:
         if e.get("wo"):
@@ -220,7 +261,6 @@ def collect(root: Path) -> dict:
         s["gate"] = None if gt is None else {"passed": gt.get("passed"), "only": gt.get("only") or [], "failed": gt.get("first_failed"),
                                              "head": gt.get("head"), "ts": gt.get("ts")}
     alive = {s["wo"] for s in stages}
-    tags = set((git(root, "tag", "--list") or "").lower().split())
     waits = resume.open_waits(events, lambda wo: wo not in alive and (wo in closed or wo.lower().replace("-", "") + "-closed" in tags))
     docs = [d for d in ("AGENTS.md", "docs/HANDOFF.md", "dev/HANDOFF.md", "docs/handoff-context.md") if (root / d).is_file()]
     return {"root": str(root), "main": main, "main_sha": main_sha[:9], "trees": trees, "slices": stages, "waits": sorted(waits),

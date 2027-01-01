@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import argparse
 import concurrent.futures
 import http.client
 import http.server
@@ -836,7 +837,12 @@ def _find_open(ports: Sequence[int]) -> int | None:
         return next((p for p, up in zip(ports, pool.map(_already_open, ports)) if up), None)
 
 
-def _open_or_join(root: Path | str, ports: Sequence[int]) -> tuple[BoardHTTPServer | None, int]:
+def _open_or_join(
+    root: Path | str,
+    ports: Sequence[int],
+    *,
+    allow_fallback: bool = True,
+) -> tuple[BoardHTTPServer | None, int]:
     """(새 서버, 포트) 또는 이미 떠 있으면 (None, 그 포트)."""
     port = _find_open(ports)
     if port is not None:
@@ -848,6 +854,8 @@ def _open_or_join(root: Path | str, ports: Sequence[int]) -> tuple[BoardHTTPServ
         except OSError:
             if _already_open(port, 4):  # 바로 전에 다른 세션이 켰다. 막 켜지는 중이면 조금 기다린다
                 return None, port
+    if not allow_fallback:
+        raise OSError(f"지정한 포트를 사용할 수 없습니다: {', '.join(str(p) for p in ports)}")
     srv = make_server(root)
     return srv, srv.server_address[1]
 
@@ -867,19 +875,24 @@ def serve(
     open_browser: bool = True,
     ports: Sequence[int] = PORTS,
     requested_live_quota: bool = False,
+    allow_port_fallback: bool = True,
 ) -> int:
     """이 PC 의 현황판을 연다. 이미 떠 있으면 그 화면을 이 프로젝트로 열고 끝난다."""
     try:
         mine = f"#p={live_runs.register(root).name}"
     except OSError:
         mine = ""
-    srv, port = _open_or_join(root, ports)
+    try:
+        srv, port = _open_or_join(root, ports, allow_fallback=allow_port_fallback)
+    except OSError as exc:
+        print(f"오류: {exc}", file=sys.stderr, flush=True)
+        return 2
     if srv is None:
         _show(f"http://127.0.0.1:{port}/{mine}", open_browser)
         print("이미 켜져 있는 현황판을 함께 씁니다.", flush=True)
         if requested_live_quota:
             print(
-                "주의: 이미 켜져 있는 현황판에는 --live-quota 가 적용되지 않습니다. "
+                "주의: 이미 켜져 있는 현황판에는 --live-quota (또는 HARNESS_BOARD_QUOTA_LIVE=1) 가 적용되지 않습니다. "
                 "기존 현황판을 끄고 다시 실행하세요.",
                 flush=True,
             )
@@ -898,3 +911,28 @@ def serve(
         srv.shutdown()
         srv.server_close()
     return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI 진입점: python board/board.py [root] [--live-quota] [--no-open] [--port N]."""
+    ap = argparse.ArgumentParser(description="하네스 작업 현황판 로컬 서버")
+    ap.add_argument("root", nargs="?", default=".", help="등록할 프로젝트 경로 (기본값: 현재 폴더)")
+    ap.add_argument("--live-quota", action="store_true", help="Claude/AGY 실시간 한도 조회를 켭니다 (HARNESS_BOARD_QUOTA_LIVE=1)")
+    ap.add_argument("--no-open", action="store_true", help="브라우저를 자동으로 열지 않습니다")
+    ap.add_argument("--port", type=int, default=0, help=f"사용할 포트 (기본값: {PORTS[0]}~{PORTS[-1]} 자동 탐색)")
+    args = ap.parse_args(list(argv) if argv is not None else None)
+    if args.live_quota:
+        os.environ["HARNESS_BOARD_QUOTA_LIVE"] = "1"
+    explicit_port = args.port > 0
+    ports: Sequence[int] = (args.port,) if explicit_port else PORTS
+    return serve(
+        args.root,
+        open_browser=not args.no_open,
+        ports=ports,
+        requested_live_quota=args.live_quota,
+        allow_port_fallback=not explicit_port,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

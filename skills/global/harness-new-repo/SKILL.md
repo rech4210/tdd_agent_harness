@@ -49,9 +49,9 @@ python harness/new_project.py "<대상 폴더>" --package <패키지명> [--upst
 - `--commit` 옵션은 사용자가 초기 커밋을 명시적으로 요청한 경우에만 붙인다(사용자 Git `user.name` / `user.email` 설정이 필요하다).
 - `upstream` 원격은 위 2절의 점검·안내에 따라 자동 등록됨을 미리 알린다. `origin` 등 추가 원격 등록·푸시·게시는 별도 명시 요청이 있을 때만 수행한다.
 - **생성 범위 안내:**
-  - 소비자 소유 경로(`harness/`, `adapters/`, `templates/` — 상류 3개 경로 기준 93개 파일, 생성된 소비 저장소는 `harness/UPSTREAM` 을 포함해 94개; 상류 전용 `tests/selftest/` 와 `board/` 는 포함되지 않음)
+  - 소비자 소유 경로(`harness/`, `adapters/`, `templates/`; 상류 전용 `tests/selftest/` 와 `board/` 는 포함되지 않음)
   - 프로젝트 설정·문서 틀(`config/`, `docs/PRODUCT.md`, `AGENTS.md`, `CLAUDE.md`, `.gitignore`, `.gitattributes`, `harness/UPSTREAM`)
-  - `.agents/skills/` 와 `.claude/skills/` 는 `new_project.py` 가 자동 복사하지 않는다.
+  - 프로젝트 스킬(`templates/skills/*`: `handoff`, `harness-info`, `harness-models`, `harness-refactor`)은 생성 시 `.agents/skills/` 와 `.claude/skills/` 에 자동 설치된다(`--commit` 사용 시 첫 커밋에 함께 포함됨). 전역 스킬(`harness-install`, `harness-new-repo`)은 복사하지 않는다.
 - **실패 시 안전 가드:** 생성 도중 실패하여 대상 폴더가 일부만 만들어져도 자동으로 재귀 삭제하지 않는다. 대상 경로와 실패 원인을 보고하고 사용자 지시를 기다린다.
 
 ## 4. 생성 후 선택 단계

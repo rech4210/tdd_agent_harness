@@ -795,7 +795,7 @@ def _fetch_claude(
                 available=False,
                 source="local_logs" if local_tokens is not None else "unavailable",
                 local_tokens=local_tokens,
-                note="실시간 조회 꺼짐 (--live-quota 로 켜기)",
+                note="실시간 조회 꺼짐 (--live-quota 또는 HARNESS_BOARD_QUOTA_LIVE=1)",
                 checked_at=checked_at,
             ),
             False,
@@ -1117,7 +1117,7 @@ def _fetch_agy(
                 available=False,
                 source="local_logs" if local_tokens is not None else "unavailable",
                 local_tokens=local_tokens,
-                note="실시간 조회 꺼짐 (--live-quota 로 켜기)",
+                note="실시간 조회 꺼짐 (--live-quota 또는 HARNESS_BOARD_QUOTA_LIVE=1)",
                 checked_at=checked_at,
             ),
             False,
@@ -1301,7 +1301,7 @@ def _fetch_codex(now_dt: datetime) -> tuple[dict[str, Any], bool]:
     for mtime, fpath in files:
         lines = _tail_read_lines(fpath, _CODEX_TAIL_BYTES)
         file_latest_tokens, file_has_limits, added_tokens, matched_limits, matched_limits_ts, matched_tokens_fallback = _scan_codex_tail(lines)
-        if not file_has_limits and file_latest_tokens is None:
+        if not file_has_limits or file_latest_tokens is None:
             try:
                 fsize = fpath.stat().st_size
             except OSError:

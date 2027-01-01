@@ -121,6 +121,8 @@ def check_role_state_discrepancy(root: Path, dry_run: bool = False):
     state_file = root / "config" / "role-state.json"
     if not state_file.is_file():
         return
+    if not (root / "harness" / "role_state.py").is_file():
+        return
     try:
         import json
         if str(root / "harness") not in sys.path:

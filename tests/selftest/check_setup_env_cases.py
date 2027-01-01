@@ -236,10 +236,18 @@ def main() -> int:
             return subprocess.run(["git", *a], cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace")
         n1 = git(base / "c1", "rev-list", "--count", "HEAD").stdout.strip() if r1.returncode == 0 else "?"
         s1 = git(base / "c1", "status", "--porcelain").stdout.strip() if r1.returncode == 0 else "?"
+        tracked_c1 = set(git(base / "c1", "ls-tree", "-r", "--name-only", "HEAD").stdout.splitlines()) if r1.returncode == 0 else set()
+        want_skills = {
+            ".agents/skills/handoff/SKILL.md",
+            ".claude/skills/handoff/SKILL.md",
+            ".agents/skills/harness-refactor/SKILL.md",
+            ".claude/skills/harness-refactor/SKILL.md",
+        }
+        missing_skills = sorted(want_skills - tracked_c1)
         h2 = git(base / "c2", "rev-parse", "--verify", "-q", "HEAD").returncode if r2.returncode == 0 else -1
-        case("E08 new_project --commit → 커밋 1개 · 작업 트리 깨끗, 옵션 없으면 커밋 없음",
-             r1.returncode == 0 and n1 == "1" and s1 == "" and r2.returncode == 0 and h2 != 0,
-             f"r1={r1.returncode} n={n1} status={s1[:80]} r2={r2.returncode} h2={h2} {(r1.stdout + r1.stderr)[-120:]}")
+        case("E08 new_project --commit → 커밋 1개 · 작업 트리 깨끗 · 스킬 추적, 옵션 없으면 커밋 없음",
+             r1.returncode == 0 and n1 == "1" and s1 == "" and not missing_skills and r2.returncode == 0 and h2 != 0,
+             f"r1={r1.returncode} n={n1} status={s1[:80]} missing_skills={missing_skills} r2={r2.returncode} h2={h2} {(r1.stdout + r1.stderr)[-120:]}")
         case("E09 준비 스크립트는 Core 밖 (harness/ 에 setup_env 가 없다)",
              has and not list((ROOT / "harness").glob("setup_env*.py")))
     finally:

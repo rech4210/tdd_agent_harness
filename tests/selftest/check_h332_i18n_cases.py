@@ -191,6 +191,38 @@ class TestCoreCliI18n(unittest.TestCase):
             d_en = subprocess.run([sys.executable, "-B", "harness/doctor.py", "--lang", "en"], cwd=repo, env=env_ko, capture_output=True, text=True, encoding="utf-8")
             self.assertIn("Python version", d_en.stdout)
             self.assertIn("git repository", d_en.stdout)
+            self.assertNotIn("Python 모듈", d_en.stdout)
+            self.assertNotIn("도구 ", d_en.stdout)
+
+            # M-2: flow.py weakened() emits English when i18n is en
+            import flow  # noqa: E402
+            i18n.set_lang("en")
+            try:
+                old_diff = ""
+                with tempfile.TemporaryDirectory() as td2:
+                    r2 = Path(td2)
+                    subprocess.run(["git", "init", "-b", "main"], cwd=r2, check=True, capture_output=True)
+                    subprocess.run(["git", "config", "user.name", "T"], cwd=r2, check=True, capture_output=True)
+                    subprocess.run(["git", "config", "user.email", "t@e"], cwd=r2, check=True, capture_output=True)
+                    (r2 / "tests").mkdir()
+                    (r2 / "tests" / "test_x.py").write_text("def test_a():\n    assert 1 == 1\n", encoding="utf-8")
+                    subprocess.run(["git", "add", "."], cwd=r2, check=True, capture_output=True)
+                    subprocess.run(["git", "commit", "-m", "base"], cwd=r2, check=True, capture_output=True)
+                    base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=r2, text=True).strip()
+                    (r2 / "tests" / "test_x.py").write_text("import pytest\n" + "@" + "pytest.mark.skip\ndef test_a():\n    pass\n", encoding="utf-8")
+                    subprocess.run(["git", "commit", "-am", "skip"], cwd=r2, check=True, capture_output=True)
+                    head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=r2, text=True).strip()
+                    orig_root = flow.ROOT
+                    flow.ROOT = r2
+                    try:
+                        wk = flow.weakened(base_sha, head_sha)
+                    finally:
+                        flow.ROOT = orig_root
+                    self.assertTrue(wk, "expected weakened findings")
+                    for line in wk:
+                        self.assertNotRegex(line, r"[\uac00-\ud7a3]", f"Hangul left in weakened(): {line}")
+            finally:
+                i18n.set_lang(None)
 
 
 class TestBoardI18n(unittest.TestCase):
@@ -262,7 +294,7 @@ console.log(JSON.stringify({{
   port: trPortRole('하네스 현황판'),
   win: trQuotaWin('주간'),
   notes: [
-    trQuotaNote('실시간 조회 꺼짐 (--live-quota 로 켜기)'),
+    trQuotaNote('실시간 조회 꺼짐 (--live-quota 또는 HARNESS_BOARD_QUOTA_LIVE=1)'),
     trQuotaNote('이전 값 · 토큰 만료 · 로컬 기록'),
     trQuotaNote('주간 이전 값 유지 · 토큰 만료 · Claude Code 실행 시 갱신'),
     trQuotaNote('로컬 실행 기록 없음'),
@@ -280,10 +312,10 @@ console.log(JSON.stringify({{
                 self.assertEqual(out["win"], "Weekly")
                 for note_txt in out["notes"]:
                     self.assertNotRegex(note_txt, r"[\uac00-\ud7a3]", f"Hangul left in quota note: {note_txt}")
-                self.assertEqual(out["notes"][0], "Live lookup off (enable with --live-quota)")
+                self.assertEqual(out["notes"][0], "Live lookup off (use --live-quota or HARNESS_BOARD_QUOTA_LIVE=1)")
                 self.assertEqual(out["notes"][1], "Cached value · Token expired · Local logs")
             else:
-                self.assertEqual(out["notes"][0], "실시간 조회 꺼짐 (--live-quota 로 켜기)")
+                self.assertEqual(out["notes"][0], "실시간 조회 꺼짐 (--live-quota 또는 HARNESS_BOARD_QUOTA_LIVE=1)")
                 self.assertEqual(out["notes"][1], "이전 값 · 토큰 만료 · 로컬 기록")
 
         # Exhaustive sweep: every note literal in board_quota.py & infer_role() string in board_ports.py
@@ -351,6 +383,15 @@ console.log(JSON.stringify({{
     '끝남(결과 모름)',
     '병합 완료',
     '이름 없는 일감 (WO-99)',
+    '확인해 주세요',
+    '게이트 판정 · WO-01 · G1,G7',
+    '피드백 검사 · WO-02 · G2',
+    '게이트 판정',
+    '피드백 검사',
+    '검토 (WO-03)',
+    '문서 감사 (WO-04)',
+    '검토',
+    '문서 감사',
   ].map(s => trSysText(s)),
 }}));
 """
@@ -375,6 +416,15 @@ console.log(JSON.stringify({{
                 "Ended (unknown)",
                 "Merged",
                 "Untitled item (WO-99)",
+                "Action needed",
+                "Gate check · WO-01 · G1,G7",
+                "Feedback check · WO-02 · G2",
+                "Gate check",
+                "Feedback check",
+                "Review (WO-03)",
+                "Doc audit (WO-04)",
+                "Review",
+                "Doc audit",
             ],
         )
         for stxt in sw["sysTexts"]:
@@ -393,6 +443,7 @@ class TestSkillsAndAgentsI18n(unittest.TestCase):
             ROOT / "templates/skills/handoff/SKILL.md",
             ROOT / "templates/skills/harness-info/SKILL.md",
             ROOT / "templates/skills/harness-models/SKILL.md",
+            ROOT / "templates/skills/harness-refactor/SKILL.md",
             ROOT / "skills/global/harness-install/SKILL.md",
             ROOT / "skills/global/harness-new-repo/SKILL.md",
         ]
@@ -403,6 +454,11 @@ class TestSkillsAndAgentsI18n(unittest.TestCase):
             self.assertIn("Reply in English", txt, str(sp))
             fm = txt.split("---", 2)[1] if txt.startswith("---") else ""
             self.assertRegex(fm, r"[a-z]{4,}\s+[a-z]{4,}", f"missing English trigger in {sp}")
+
+        ref_txt = (ROOT / "templates/skills/harness-refactor/SKILL.md").read_text(encoding="utf-8")
+        ref_fm = ref_txt.split("---", 2)[1] if ref_txt.startswith("---") else ""
+        self.assertIn("explicit-only", ref_fm)
+        self.assertIn("자동 실행하지 않는다", ref_fm)
 
         global_dir = Path.home() / ".agents" / "skills"
         if (ROOT / "skills/global").is_dir() and global_dir.is_dir():

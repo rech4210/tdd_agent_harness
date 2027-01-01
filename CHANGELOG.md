@@ -2,6 +2,29 @@
 
 `core-v0.6` 이후 사용자에게 의미 있는 변경만 정리했습니다.
 
+## core-v1.0
+
+`core-v0.9` 이후 첫 정식 안정판입니다. 포지셔닝 명확화, 명시 호출 전용 리팩토링 스킬, 스킬 자동 설치, 영문 UX, 현황판·코어 신뢰성 수정 사항을 담았습니다.
+
+### 포지셔닝 · 문서 · 온보딩
+- **테스트·품질 검증기 비교표**: `README.md` · `README.en.md` 상단에 코딩 에이전트 · 에이전트 프레임워크 · 모델 벤치마크와 `tdd_agent_harness`의 차이를 4행 표로 정리하고 첫 실행 안내를 쉽게 다듬었습니다.
+- **프로젝트 스킬 자동 설치(`harness/new_project.py`)**: 새 프로젝트 생성 시(`--commit` 직전) `templates/skills/*`를 `.agents/skills/`와 `.claude/skills/`에 자동으로 설치합니다(링크/정션/비일반 파일 충돌 차단).
+- **명시 호출 전용 `/harness-refactor` 스킬**: 사용자가 `/harness-refactor`를 직접 호출했을 때만 실행되도록 제한해, 일상 대화의 *"구조 바꿔줘"* 같은 말에 무거운 리팩토링이 자동 시작되지 않습니다. 소비 저장소 6곳 실사 교훈을 반영해 호환성 목록 작성, Wave 순서 실행, `변경 없음` 정상 완료, `H10` 보호 설정 승인 경계를 담았습니다. *(상류 버전 감지·업그레이드·은퇴 게이트 정리는 기존 `/harness-install` 담당.)*
+
+### 한국어 기본 · 영문 UX 지원
+- **핵심 CLI 4종 영문 출력**: `flow.py` · `step.py` · `resume.py` · `doctor.py`에서 `--lang en` 또는 `HARNESS_LANG=en`을 지원합니다.
+- **현황판 다국어 전환**: 오른쪽 위 `EN` 버튼(`?lang=en`)으로 전환하며, 게이트·검토·대기·포트·쿼터 문구 누수를 정리했습니다.
+- **스킬 영문 응답**: 전역·프로젝트 스킬 모두 영어로 요청하면 영어로 답하도록 안내를 맞췄습니다.
+
+### 현황판 CLI · 토큰 모니터 개선
+- **`board/board.py` CLI 복구**: `--live-quota`, `--no-open`, `--port <N>`(명시 포트 점유 시 임의 포트 대체 없이 종료 코드 `2`), `[root]` 인자를 지원합니다.
+- **토큰 모니터 성능·정확도**: Codex 대형 `.jsonl` 로그 프리필터 + `4 MiB → 16 MiB` 테일 확장(토큰 전용 이벤트 뒤 `rate_limits` 복구), AGY CLI Windows 콜드 스타트 타임아웃 `15s` 상향.
+
+### 신뢰성 감사 결함 수정
+- **`harness/flow.py`**: `run_gates.py`에 `--slice`를 전달하고, 기본 필수 게이트(`G1`·`G2`·`G7`)가 `when`이나 `SKIP(None)`으로 우회되지 않도록 보호했습니다. 선택 게이트(`G4`·`G5`)도 엄격한 `True`/`None`만 허용해 비정상 숫자(`0`·`1`) 통과를 차단했습니다.
+- **`adapters/tools/handoff.py`**: `config/assignments.toml`이 없는 `build_first` 프로젝트에서도 `config/slices.toml` 일감을 수집하고 `*-closed` 태그·종료 이벤트를 제외하며 `HARNESS_LANG=en` 혼용을 막았습니다.
+- **자기 검사 환경 격리 · 안전 가드**: `selftest_runner.py` · `export_public.py` · `lane_green.py`에서 상속된 `HARNESS_LANG`을 제거해 결정적 결과를 보장하고, `upgrade.py`의 구 `role_state.py` 누락 가드 및 `board_agy.py` `_disabled()` 선검사·임시 폴더 정리 안전화를 적용했습니다.
+
 ## core-v0.9
 
 `core-v0.8` 이후 신뢰성 · 경량화 · 현황판 분리 중심의 변경 사항을 정리했습니다.
