@@ -1,25 +1,179 @@
-# tdd-agent-harness
+![TDD Agent Harness — Gem lights up a star as the tests pass](assets/gem-banner.webp)
 
-A quality harness for coding agents: **build first, receive an isolated fresh-session review (`--probe`; skippable for small safe changes, and after `REVISE`, fixing and closing required findings allows closing without a second review), and pass configured required gates outside the session.**
+<p align="center"><a href="README.md">한국어</a> · <b>English</b>　 /　 <a href="#2-quick-start">Quick start</a> · <a href="#3-your-first-feature">Tutorial</a> · <a href="#4-project-board">Board</a> · <a href="HOW-IT-WORKS.md">How it works (Korean)</a></p>
 
-`core-v0.9` · [MIT](LICENSE) · [한국어](README.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
+# Is your agent’s code ready to merge?
 
-![core-v0.9 build_first 5-step workflow: Start, Build and commit, Isolated review (--probe), Full verify (required gates), and Close and merge](assets/flow.en.svg)
+**TDD Agent Harness** runs checks on the Python code you build with a coding agent. It tracks each task in your Git repository, tells you what to run next, and records the results. **You decide when to merge.**
 
----
+`core-v0.9` · Python 3.12+ · Git 2.28+ · [MIT](LICENSE)
 
-## 1. Core Usage
+## 1. How it works
 
-| Step | Command | Purpose |
-|:---|:---|:---|
-| 1. Start | `python harness/flow.py start --slice <ID>` | Verify `config/slices.toml` entry and start |
-| 2. Build & commit | (AI agent) | Implement code + tests and commit |
-| 3. Isolated review | `python harness/flow.py review --slice <ID> --agent codex` | Fresh-session `--probe` review *(skippable for small safe changes; after `REVISE`, closing required findings allows closing without a second review)* |
-| 4. Full verify | `python harness/flow.py verify --slice <ID>` | Run configured required gates matching changed `when` paths (`G1`, `G2`, `G4`, `G5`, `G7` if defined; default `G1`, `G2`, `G7`; `G3` advisory; skips gates already passed on unchanged code/tests) |
-| 5. Close | `python harness/flow.py close --slice <ID>` | Check criteria and attach closing tag (merge manually) |
+> **Gem asks**　“Shipping is free on orders of ₩50,000 or more. What happens at exactly ₩50,000?”
 
-> [!TIP]
-> Not sure what to run next? Run `python harness/step.py --slice <ID>` or `python harness/resume.py`. *(Use the `.venv` Python after setup.)*
+Suppose the agent writes `>`. Orders just above and below the threshold look fine. **At exactly ₩50,000 the customer pays an extra ₩3,000.** We tested all three orders. The headings show order totals and each row shows the shipping fees.
+
+![Using greater than fails only at ₩50,000. Greater than or equal passes all three shipping tests.](assets/shipping.svg)
+
+The **boundary test** catches the bug. The harness runs that test outside the coding session and checks the report. By default, a failed, skipped or empty test run blocks completion.
+
+### Who does what?
+
+| Step | Responsibility |
+|---|---|
+| **1 · You** | Describe the expected behavior and a failure that matters. This unit of work is a **slice**. |
+| **2 · Coding agent** | Implement the feature and commit it with tests. Writing the implementation first is fine. |
+| **3 · Fresh reviewer** | When required, a separate session runs the code in a disposable copy. Fix and record the findings. |
+| **4 · Harness** | Run the required checks (**gates**) for the change. Read the results in `reports/gate_report.json`. |
+| **5 · You** | Check the results and outstanding issues. Closing creates a Git tag. You choose when to merge. |
+
+<details>
+<summary>See the workflow and retry paths</summary>
+
+![Implementation, optional isolated review, required checks, close and manual merge](assets/flow.en.svg)
+
+</details>
+
+## 2. Quick start
+
+Start with a **new Python project**. Configure your Git author name and email first. Use Python 3.12 or newer. Before activating the virtual environment, replace `python` with `py -3.12` on Windows or `python3` on macOS and Linux if needed.
+
+### Clone the tools and create a project
+
+```bash
+git clone https://github.com/rech4210/tdd_agent_harness.git
+cd tdd_agent_harness
+python harness/new_project.py ../my-project --package my_project --commit
+cd ../my-project
+```
+
+You now have two sibling folders. **Work in `my-project`.** Keep `tdd_agent_harness` for creating projects and running the board. The `--commit` flag creates the first commit in the new repository.
+
+### Set up the environment
+
+Preview the install plan, then run it. On Windows without WSL2, append `--no-wsl` to **both** commands.
+
+```bash
+python adapters/python/setup_env.py --dry-run
+python adapters/python/setup_env.py
+```
+
+Setup runs the environment check automatically. Use the Python interpreter in `.venv` for subsequent steps.
+
+<details>
+<summary>Activate the environment and rerun the check</summary>
+
+**Windows PowerShell**
+
+```powershell
+.\.venv\Scripts\python.exe harness/doctor.py
+.\.venv\Scripts\Activate.ps1
+```
+
+**macOS · Linux**
+
+```bash
+.venv/bin/python harness/doctor.py
+source .venv/bin/activate
+```
+
+If you skip activation, use the interpreter path above wherever the tutorial says `python`.
+
+</details>
+
+> [!NOTE]
+> **Isolated AI review** uses the Codex CLI sandbox (`--probe`). Choosing `--agent claude` also requires the Claude CLI. The small example below can skip review.
+
+## 3. Your first feature
+
+Open `my-project` in your coding agent and paste the following request, or try the manual walkthrough below.
+
+```text
+Shipping costs ₩3,000 on orders below ₩50,000 and is free from ₩50,000 up.
+Commit a spec and slice entry for WO-01, then start it with the harness.
+Test orders of ₩49,999, ₩50,000 and ₩50,001.
+Commit the implementation, follow step.py and show me the results and open issues.
+Leave merging and pushing to me.
+```
+
+<details>
+<summary><b>Manual walkthrough</b>　Reproduce and fix the bug with four files</summary>
+
+**① Register the task.** Save the first sentence above in a new file called `specs/shipping/spec.md`. Append the following to `config/slices.toml`. `WO-01` identifies this task.
+
+```toml
+[slice.WO-01]
+title = "Calculate shipping"
+files = ["src/my_project/domain/shipping.py"]
+risk = "medium"
+depends = []
+```
+
+```bash
+git add specs/shipping/spec.md config/slices.toml
+git commit -m "Define shipping rules"
+python harness/flow.py start --slice WO-01
+```
+
+**② Create these two files.** The first uses `>` deliberately to reproduce the bug.
+
+`src/my_project/domain/shipping.py`
+
+```python
+def shipping_fee(total: int) -> int:
+    return 0 if total > 50_000 else 3_000
+```
+
+`tests/unit/test_shipping.py`
+
+```python
+from my_project.domain.shipping import shipping_fee
+
+def test_below() -> None:
+    assert shipping_fee(49_999) == 3_000
+
+def test_at() -> None:
+    assert shipping_fee(50_000) == 0
+
+def test_above() -> None:
+    assert shipping_fee(50_001) == 0
+```
+
+**③ Run the unit test gate (`G2`).** The first run fails at `test_at` because the function returns `3000` instead of `0`.
+
+```bash
+python harness/run_gates.py --role implementer --base HEAD --only G2
+```
+
+**④ Change `>` to `>=`.** Rerun the check, confirm `G2 PASS` and commit.
+
+```bash
+python harness/run_gates.py --role implementer --base HEAD --only G2
+git add src/my_project/domain/shipping.py tests/unit/test_shipping.py
+git commit -m "Implement shipping fee and test threshold"
+```
+
+</details>
+
+### Pick up where you left off
+
+```bash
+python harness/resume.py
+python harness/step.py --slice WO-01
+```
+
+`resume.py` finds work in progress. `step.py` tells you **which command to run next**. CLI messages are in Korean. After we committed the small fix with its tests, the harness directed us straight to `verify`.
+
+Run **only the step requested**.
+
+| When | Command |
+|---|---|
+| A fresh review is required | `python harness/flow.py review --slice WO-01 --agent codex` |
+| Run the required checks | `python harness/flow.py verify --slice WO-01` |
+| Close the verified task | `python harness/flow.py close --slice WO-01` |
+
+The example ends with the `wo01-closed` tag. If review returns `REVISE`, resolve and record the pre-merge findings, then verify. A second review is optional.
 
 <details>
 <summary><b>Show/hide utility commands & gate list</b></summary>
@@ -43,33 +197,55 @@ python adapters/tools/handoff.py check                      # Check handoff stat
 
 *(Legacy `GA`, `G0`, `GS`, `GT`, `GC`, and `G6` entries are safely skipped with a notice by `run_gates.py`.)*
 
+G1, G2 and G7 are required by default. G3 is advisory. See `config/gates.toml` for optional checks and path rules. Passing results can be reused when code and tests are unchanged.
+
 </details>
 
----
+## 4. Project board
 
-## 2. Install & Start
+**Switching between projects?** Scan the constellation map for activity, then open an item to see what is blocking it. These screenshots show a sample project, `demo-shop`.
 
-Prerequisites: **Git 2.28+** · **Python 3.12+** (Windows `py -3.12`, macOS/Linux `python3`) · *(optional)* **WSL2** (pass `--no-wsl` otherwise) · **Codex CLI** (`flow.py review` always uses `--probe`, which requires the Codex CLI sandbox; `--agent claude` needs both Codex CLI and Claude CLI)
+![Constellation map showing six demo work items around the center star with status legend](assets/board-map.png)
+
+From the **`tdd_agent_harness` folder** you cloned earlier, run this to view local work history in your browser.
 
 ```bash
-# 1. Clone the upstream tool repository
-git clone https://github.com/rech4210/tdd_agent_harness.git
-cd tdd_agent_harness
-
-# 2. Scaffold a new consumer repository (with initial commit)
-python harness/new_project.py ../my-project --package my_project --commit
-
-# 3. Set up the Python environment (add --no-wsl if not using WSL)
-cd ../my-project
-python adapters/python/setup_env.py --dry-run
-python adapters/python/setup_env.py
-
-# 4. Verify with the .venv interpreter (use .venv Python for subsequent commands too)
-.venv\Scripts\python.exe harness/doctor.py   # Windows
-.venv/bin/python harness/doctor.py           # macOS / Linux
+python -c "import sys; sys.path.insert(0, 'board'); import board; board.serve('.', open_browser=True)"
 ```
 
-### Upgrade
+<details>
+<summary>See review details and the timeline</summary>
+
+![Items tab showing pending approval banner, work plan sidebar, and active/returned cards](assets/board-items.png)
+
+![Flow tab showing stage columns, timeline slider, and return arcs](assets/board-flow.png)
+
+</details>
+
+> [!NOTE]
+> By default, the board reads local logs only (no credentials, no outbound requests). Live Claude/AGY quota lookups are opt-in via `HARNESS_BOARD_QUOTA_LIVE=1` (stop and restart if already running). See [SECURITY.md](SECURITY.md).
+
+## Reference
+
+<details>
+<summary>Five agent skills for setup, projects, handoffs, models and help</summary>
+
+Copy global skills (`skills/global/*`) to `~/.agents/skills/`, and project skills (`templates/skills/*`) to `.agents/skills/` or `.claude/skills/` inside your consumer repository.
+
+| Skill | When to use | Path |
+|:---|:---|:---|
+| `/harness-install` | Check PC tools, detect upstream vs consumer repo, guide upgrades | [Guide](skills/global/harness-install/SKILL.md) |
+| `/harness-new-repo` | Create a new consumer repo, link specs, run initial checks | [Guide](skills/global/harness-new-repo/SKILL.md) |
+| `/handoff` | Collect repo state and context when switching sessions or models | [Guide](templates/skills/handoff/SKILL.md) |
+| `/harness-models` | Inspect or update model, effort, fallback, and session policy | [Guide](templates/skills/harness-models/SKILL.md) |
+| `/harness-info` | Read-only explanation of gates, config, and failure causes | [Guide](templates/skills/harness-info/SKILL.md) |
+
+</details>
+
+<details>
+<summary>Upgrade an existing project</summary>
+
+In `my-project`, preview the changes first. Run the second command only after checking the target version. `core-v0.9` is an example tag.
 
 ```bash
 python harness/upgrade.py --remote upstream --ref core-v0.9 --dry-run
@@ -78,43 +254,7 @@ python harness/upgrade.py --remote upstream --ref core-v0.9
 
 ![Consumer project and upstream harness layout showing upgrade.py sync from tdd_agent_harness plus board/ and skills/](assets/structure.en.svg)
 
----
-
-## 3. Useful Skills (5)
-
-Copy global skills (`skills/global/*`) to `~/.agents/skills/`, and project skills (`templates/skills/*`) to `.agents/skills/` or `.claude/skills/` inside your consumer repository.
-
-| Skill | When to use | Path |
-|:---|:---|:---|
-| `/harness-install` | Check PC tools, detect upstream vs consumer repo, guide upgrades | [skills/global/harness-install/SKILL.md](skills/global/harness-install/SKILL.md) |
-| `/harness-new-repo` | Create a new consumer repo, link specs, run initial checks | [skills/global/harness-new-repo/SKILL.md](skills/global/harness-new-repo/SKILL.md) |
-| `/handoff` | Collect repo state and context when switching sessions or models | [templates/skills/handoff/SKILL.md](templates/skills/handoff/SKILL.md) |
-| `/harness-models` | Inspect or update model, effort, fallback, and session policy | [templates/skills/harness-models/SKILL.md](templates/skills/harness-models/SKILL.md) |
-| `/harness-info` | Read-only explanation of gates, config, and failure causes | [templates/skills/harness-info/SKILL.md](templates/skills/harness-info/SKILL.md) |
-
----
-
-## 4. Live Board
-
-Run from the upstream repo for a read-only view across all projects and sessions on this machine. *(Screenshots use a synthetic `demo-shop` fixture.)*
-
-```bash
-python -c "import sys; sys.path.insert(0, 'board'); import board; board.serve('.', open_browser=True)"
-```
-
-![Items tab showing pending approval banner, work plan sidebar, and active/returned cards](assets/board-items.png)
-*Items tab — pending approvals (`H3`), review return reasons, run status, and token totals*
-
-![Constellation map showing six demo work items around the center star with status legend](assets/board-map.png)
-*Constellation map — whole-project status and iteration rounds*
-
-![Flow tab showing stage columns, timeline slider, and return arcs](assets/board-flow.png)
-*Flow tab — stage transitions (`Test → Build → Check → Review → Merge`) and timeline replay*
-
-> [!NOTE]
-> By default, the board reads local logs only (no credentials, no outbound requests). Live Claude/AGY quota lookups are opt-in via `HARNESS_BOARD_QUOTA_LIVE=1` (stop and restart if already running). See [SECURITY.md](SECURITY.md).
-
----
+</details>
 
 ## Docs
 
