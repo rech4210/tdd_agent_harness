@@ -14,7 +14,7 @@
 
 Shipping is free on orders of **₩50,000 or more**. Suppose the agent uses `>` instead of `>=`. Orders just above and below the threshold look fine. **At exactly ₩50,000 the customer pays an extra ₩3,000.** We tested all three orders. The headings show order totals and each row shows the shipping fees.
 
-![Using greater than fails only at ₩50,000. Greater than or equal passes all three shipping tests.](assets/shipping.svg)
+![Using greater than fails only at ₩50,000. Greater than or equal passes all three shipping tests.](assets/wide-test.en.webp)
 
 The **boundary test** catches the bug. The harness runs that test outside the coding session and checks the report. By default, a failed, skipped or empty test run blocks completion.
 
@@ -31,7 +31,7 @@ The **boundary test** catches the bug. The harness runs that test outside the co
 <details>
 <summary>See the workflow and retry paths</summary>
 
-![Implementation, optional review, required checks, close, manual merge and retry paths](assets/flow.en.svg)
+![Start, build, optional review, verify, then close. Fix and log review findings or fix failed checks, then verify again.](assets/wide-flow.en.webp)
 
 </details>
 
