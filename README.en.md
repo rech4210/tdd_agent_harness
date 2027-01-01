@@ -4,7 +4,9 @@
 
 # Is your agent’s code ready to merge?
 
-**You don’t have to memorize CLI commands.** Describe what you want in plain language — your coding agent runs the tests, reviews, and gate checks for you. **You just review the results and decide when to merge.**
+Just describe what you want in plain language. No CLI flags to memorize and no edge-case test lists to spoon-feed.
+
+Instead of trusting the coding agent’s word, **the harness runs tests and quality checks outside the chat**, and on risky or larger changes **a fresh AI session runs the code in an isolated copy to catch missed holes**. Once everything passes, you decide when to merge.
 
 `core-v0.9` · Python 3.12+ · Git 2.28+ · [MIT](LICENSE)
 
@@ -12,26 +14,24 @@
 
 ![Gem shows a ₩3,000 shipping fee on a ₩50,000 order. “Free shipping at ₩50,000, right?”](assets/gem-shipping.en.webp)
 
-Shipping is free on orders of **₩50,000 or more**. Suppose the agent uses `>` instead of `>=`. Orders just above and below the threshold look fine. **At exactly ₩50,000 the customer pays an extra ₩3,000.** We tested all three orders. The headings show order totals and each row shows the shipping fees.
+*“Free shipping from ₩50,000 up, otherwise ₩3,000.”*
+
+That rough one-liner is all you gave, and the agent wrote `>` instead of `>=`. Orders at ₩49,999 and ₩50,001 pass — **at exactly ₩50,000 the customer gets charged an extra ₩3,000.**
 
 ![Using greater than fails only at ₩50,000. Greater than or equal passes all three shipping tests.](assets/wide-test.en.webp)
 
-The **boundary test** catches the bug. The harness runs that test outside the coding session and checks the report. By default, a failed, skipped or empty test run blocks completion.
+Even when you don’t spell out every boundary case yourself, here is what happens behind the scenes:
 
-### Who does what?
-
-You only do **Step 1 (ask)** and **Step 5 (merge)**. Everything in between runs automatically.
-
-| Step | Responsibility |
+| Step | What happens under the hood |
 |---|---|
-| **1 · You** | Describe the expected behavior and a failure that matters. This unit of work is a **slice**. |
-| **2 · Coding agent** | Write the spec, implementation, and tests, then commit. Writing code first is fine. |
-| **3 · Fresh reviewer** | When required, a separate session runs the code in a disposable copy. Fix and record the findings. |
-| **4 · Harness** | Run the required checks (**gates**) for the change. Results go to `reports/gate_report.json`. |
-| **5 · You** | Check the results and open issues, then choose when to merge. |
+| **1 · Your prompt** | Describe the rule you want in plain words. |
+| **2 · Coding agent** | Guided by `AGENTS.md`, writes the feature alongside core and boundary tests (`₩50,000`), then commits to Git. |
+| **3 · Fresh reviewer** | On high-risk changes or edits beyond the small-change threshold, **a separate session** runs the code in a disposable copy to catch holes the author missed. *(Skipped for small safe edits.)* |
+| **4 · Harness checks** | Runs tests and static rules outside the chat session. Any failed, skipped, or zero-test run blocks completion. |
+| **5 · Your call** | Review the pass report and open notes, then choose when to merge. |
 
 <details>
-<summary>See the workflow and retry paths</summary>
+<summary>See the full workflow and retry paths</summary>
 
 ![Start, build, optional review, verify, then close. Fix and log review findings or fix failed checks, then verify again.](assets/wide-flow.en.webp)
 
@@ -39,10 +39,7 @@ You only do **Step 1 (ask)** and **Step 5 (merge)**. Everything in between runs 
 
 ## 2. Quick start
 
-**Start in plain language with your agent.**
-
-1. Clone `tdd_agent_harness` and open it with your coding agent (Codex, Claude, Antigravity, etc.).
-2. Paste this sentence *(register `/harness-new-repo` globally to run it from any folder)*:
+Clone `tdd_agent_harness`, open it in your coding agent (Codex, Claude, Antigravity, etc.), and say one line *(register `/harness-new-repo` globally to run this from any folder)*:
 
 ```text
 Use this harness to create a new Python project at ../my-project (package my_project) and set up its environment.
@@ -50,12 +47,12 @@ Use this harness to create a new Python project at ../my-project (package my_pro
 
 ![Gem holds up two folders. “Which one are you looking for?”](assets/gem-folders.en.webp)
 
-You now have two sibling folders. **Work in `my-project`.** Keep `tdd_agent_harness` for creating new projects and opening the board.
+A new `my-project` folder appears next to the harness with agent instructions (`AGENTS.md` · `CLAUDE.md`) and verification tools already wired in. **Open `my-project` for your actual development.** Keep `tdd_agent_harness` only for spinning up new projects or opening the board.
 
 <details>
-<summary>Prefer running commands manually? (Install & environment check)</summary>
+<summary>Install manually from the terminal</summary>
 
-Start with a new Python project. Configure your Git author name and email first. Use Python 3.12+ (before activating `.venv`, replace `python` with `py -3.12` on Windows or `python3` on macOS/Linux if needed).
+Configure your Git author name and email first, and use Python 3.12+ (before `.venv`, replace `python` with `py -3.12` on Windows or `python3` on macOS/Linux if needed).
 
 ```bash
 git clone https://github.com/rech4210/tdd_agent_harness.git
@@ -71,7 +68,7 @@ python adapters/python/setup_env.py --dry-run
 python adapters/python/setup_env.py
 ```
 
-Setup checks the environment automatically. To rerun checks later, use `.venv`'s Python interpreter.
+Setup checks your environment automatically. Use `.venv`’s Python interpreter if you re-run checks later:
 
 **Windows PowerShell**
 
@@ -90,42 +87,38 @@ source .venv/bin/activate
 </details>
 
 > [!NOTE]
-> **Optional isolated AI review**: uses the Codex CLI sandbox (`--probe`). Choosing `--agent claude` also requires the Claude CLI. The small shipping example below skips review automatically.
+> **Optional isolated AI review**: fresh-session review (`--probe`) calls your local Codex CLI (`--agent claude` also requires the Claude CLI). Without it, required checks on small changes still work out of the box.
 
 ## 3. Your first feature
 
-Open `my-project` in your coding agent and paste this prompt. **That single message is all you type.**
+Open `my-project` in your coding agent and ask for a feature the way you normally talk:
 
 ```text
-Shipping costs ₩3,000 on orders below ₩50,000 and is free from ₩50,000 up.
-Commit a spec and slice entry for WO-01, then start it with the harness.
-Test orders of ₩49,999, ₩50,000 and ₩50,001.
-Commit the implementation, follow step.py and show me the results and open issues.
-Leave merging and pushing to me.
+Free shipping from ₩50,000 up, and ₩3,000 below that. Add a shipping fee calculator.
 ```
 
-Behind the scenes, your agent commits the spec and slice, writes the code and tests, runs an isolated review when required (`--probe`), verifies the required gates (`G1`, `G2`, `G7`), and reports back.
+No task IDs or CLI scripts needed. Guided by `AGENTS.md`, your agent registers the task, commits the code and tests, runs any required review and verification gates, and pauses before merge or push unless you already delegated that scope.
 
 ![Gem reads the report. “All checks passed. Your call on the merge.”](assets/gem-workflow.en.webp)
 
-The example ends with the `wo01-closed` tag. If review returns `REVISE`, your agent resolves and logs pre-merge findings, then verifies. A second review is optional.
+If the review session requests changes, your agent fixes and logs pre-merge findings and moves straight to verification — no endless review loops.
 
-### Five skills instead of CLI flags
+### Five skills you’ll reach for as you go
 
-Copy global skills (`skills/global/*`) to `~/.agents/skills/`, and project skills (`templates/skills/*`) to `.agents/skills/` or `.claude/skills/` inside your consumer repository. *(Korean by default; they reply in English when you ask in English.)*
+Copy global skills (`skills/global/*`) to `~/.agents/skills/` and project skills (`templates/skills/*`) to `.agents/skills/` or `.claude/skills/` in your project — or just tell your agent *"register the harness skills"*.
 
-| Skill | When to ask for it | Path |
+| Skill | When to use it | Guide |
 |:---|:---|:---|
-| `/harness-new-repo` | Create a new consumer repo, link specs, run initial checks | [Guide](skills/global/harness-new-repo/SKILL.md) |
-| `/harness-install` | Check PC tools, detect upstream vs consumer repo, guide upgrades | [Guide](skills/global/harness-install/SKILL.md) |
-| `/handoff` | Collect repo state and context when switching sessions or models | [Guide](templates/skills/handoff/SKILL.md) |
-| `/harness-models` | Inspect or update model, effort, fallback, and session policy | [Guide](templates/skills/harness-models/SKILL.md) |
-| `/harness-info` | Read-only explanation of gates, config, and failure causes | [Guide](templates/skills/harness-info/SKILL.md) |
+| `/harness-new-repo` | Spin up a new project folder, link your spec, and run initial setup in one go | [SKILL.md](skills/global/harness-new-repo/SKILL.md) |
+| `/harness-install` | Check whether this PC has the required tools or upgrade an existing project’s harness | [SKILL.md](skills/global/harness-install/SKILL.md) |
+| `/handoff` | Switch models or sessions without losing repo state and what already failed | [SKILL.md](templates/skills/handoff/SKILL.md) |
+| `/harness-models` | Check or change per-role agent models, effort levels, and fallbacks | [SKILL.md](templates/skills/harness-models/SKILL.md) |
+| `/harness-info` | Ask what a gate rule or config option does without changing anything | [SKILL.md](templates/skills/harness-info/SKILL.md) |
 
 <details>
-<summary><b>Manual walkthrough</b>　4-file example, commands your agent runs & gate list</summary>
+<summary><b>Curious what runs under the hood?</b>　4-file manual walkthrough, agent commands & gate list</summary>
 
-**① Register the task.** Save the shipping rule in `specs/shipping/spec.md`, then append this to `config/slices.toml`:
+**① Register a unit of work (`slice`).** Save the shipping rule in `specs/shipping/spec.md` and append this entry to `config/slices.toml`:
 
 ```toml
 [slice.WO-01]
@@ -141,7 +134,7 @@ git commit -m "Define shipping rules"
 python harness/flow.py start --slice WO-01
 ```
 
-**② Create these two files.** The first uses `>` deliberately to reproduce the bug.
+**② Create two files.** The first uses `>` on purpose to reproduce the boundary bug.
 
 `src/my_project/domain/shipping.py`
 
@@ -165,7 +158,7 @@ def test_above() -> None:
     assert shipping_fee(50_001) == 0
 ```
 
-**③ Verify, fix, and commit.** The first run fails at `test_at`; changing `>` to `>=` passes `G2`.
+**③ Verify, fix, and commit.** The first run fails at `test_at`. Changing `>` to `>=` passes `G2`; running `verify` and `close` in step ④ below then records `reports/gate_report.json` and creates the `wo01-closed` tag.
 
 ```bash
 python harness/run_gates.py --role implementer --base HEAD --only G2
@@ -177,9 +170,9 @@ git commit -m "Implement shipping fee and test threshold"
 
 | When | Command |
 |---|---|
-| Find active work / next step | `python harness/resume.py` · `python harness/step.py --slice WO-01` |
+| Check active work / next step | `python harness/resume.py` · `python harness/step.py --slice WO-01` |
 | Isolated review (when needed) | `python harness/flow.py review --slice WO-01 --agent codex` |
-| Run required checks | `python harness/flow.py verify --slice WO-01` |
+| Run required gates | `python harness/flow.py verify --slice WO-01` |
 | Close the verified slice | `python harness/flow.py close --slice WO-01` |
 | Models / handoff helpers | `python adapters/tools/harness_models.py show` · `python adapters/tools/handoff.py make` |
 
@@ -200,45 +193,45 @@ git commit -m "Implement shipping fee and test threshold"
 
 ## 4. Project board
 
-**Switching between projects?** Scan the constellation map for activity, then open an item to see what is blocking it. Screenshots show a sample project, `demo-shop`.
+Running agents across several projects at once? The board shows **what is moving smoothly and where an agent is waiting on your answer** in one place. Screenshots below show a sample project, `demo-shop`.
 
 ![Gem looks at the stars in her palm. “One constellation per task.”](assets/gem-map.en.webp)
 
 ![Constellation map showing six demo work items around the center star with status legend](assets/board-map.png)
 
-Ask your agent *"open the board"* from the `tdd_agent_harness` folder, or run:
+Ask your agent *"open the board"* from `tdd_agent_harness`, or run:
 
 ```bash
 python -c "import sys; sys.path.insert(0, 'board'); import board; board.serve('.', open_browser=True)"
 ```
 
 <details>
-<summary>See review details and the timeline</summary>
+<summary>See approval prompts and the rewindable timeline</summary>
 
 ![Gem points at the bell. “Hey, there’s an approval request up top.”](assets/gem-items.en.webp)
 
-Open **Items** to see approval requests and the current stage of each task.
+**Items** surfaces questions waiting for your decision alongside the current stage of each task.
 
 ![Items tab showing pending approval banner, work plan sidebar, and active/returned cards](assets/board-items.png)
 
 ![Gem looks at the timeline. “Where did it go wrong? Let’s rewind.”](assets/gem-timeline.en.webp)
 
-In **Flow**, drag the timeline slider left to see which stage a task returned to.
+In **Flow**, drag the timeline slider left to see exactly where a task bounced back.
 
 ![Flow tab showing stage columns, timeline slider, and return arcs](assets/board-flow.png)
 
 </details>
 
 > [!NOTE]
-> **Safe by default · Language switching**: the board reads local logs only (no credentials, no outbound requests). Live Claude/AGY quota lookups are opt-in via `HARNESS_BOARD_QUOTA_LIVE=1` (stop and restart if already running; see [SECURITY.md](SECURITY.md)).
-> **English UX**: Korean is the default. Click the top-right `EN` button (or open `/?lang=en`) to switch the board to English. Core CLI commands (`flow.py`, `step.py`, `resume.py`, `doctor.py`) accept `HARNESS_LANG=en` or `--lang en`, and skills / `AGENTS.md` reply in English when you write in English.
+> **Safe by default · Language switching**: the board reads local logs only (no credentials, no outbound requests). Live Claude / AGY quota lookups are opt-in via `HARNESS_BOARD_QUOTA_LIVE=1` when starting a fresh board process (stop and restart if already running; see [SECURITY.md](SECURITY.md)).
+> Korean is the default UI. Click `EN` at the top right (or open `/?lang=en`), or pass `HARNESS_LANG=en` / `--lang en` to the four core workflow CLIs (`flow.py`, `step.py`, `resume.py`, `doctor.py`).
 
 ## Reference
 
 <details>
 <summary>Upgrade an existing project</summary>
 
-Ask your agent *"preview upgrading from upstream `core-v0.9`"*, or run inside `my-project`:
+Inside `my-project`, ask your agent *"preview upgrading the harness from upstream `core-v0.9`"*, or run:
 
 ```bash
 python harness/upgrade.py --remote upstream --ref core-v0.9 --dry-run

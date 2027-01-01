@@ -4,7 +4,9 @@
 
 # AI가 만든 코드, 합쳐도 될까요?
 
-**명령어를 외워 칠 필요 없습니다.** 당신은 말로 시키고(마스터), 테스트·검토·게이트 명령은 AI 에이전트가 알아서 실행합니다. **당신은 결과와 현황판만 보고 병합만 결정합니다.**
+평소처럼 원하는 기능만 편하게 말하세요. 명령어나 테스트 케이스를 일일이 챙길 필요 없습니다.
+
+코드를 짠 AI의 말만 믿지 않습니다. **하네스가 대화 밖에서 테스트와 품질 검사를 직접 돌려 확인**하고, 위험하거나 규모가 큰 변경은 **다른 새 AI 세션이 격리된 사본에서 실행해 보며 허점을 한 번 더 잡습니다.** 다 통과했다는 표가 올라오면 합칠지만 정하세요.
 
 `core-v0.9` · Python 3.12+ · Git 2.28+ · [MIT](LICENSE)
 
@@ -12,37 +14,32 @@
 
 ![젬쨩이 배송비 3,000원이 찍힌 영수증을 내밉니다. “5만 원부터 무료라며?”](assets/gem-shipping.ko.webp)
 
-무료 배송 조건은 **5만 원 이상**인데 AI가 계산식에 `>`를 썼다고 해 볼게요. 49,999원과 50,001원 주문은 맞게 처리해도, **정확히 50,000원일 때 3,000원을 잘못 받습니다.** 아래는 세 주문을 실제로 테스트한 결과입니다. 위쪽 숫자는 주문액, 체크 옆 숫자는 배송비예요.
+*"5만 원부터 무료 배송이고 그 밑으로는 3천 원이야."*
+
+대충 이렇게만 시켰는데 AI가 조건식을 `>`로 짰습니다. 49,999원과 50,001원은 멀쩡한데 **딱 50,000원일 때 배송비 3,000원이 더 붙습니다.**
 
 ![주문액 49,999원, 50,000원, 50,001원의 배송비를 테스트했습니다. 초과 조건에서는 가운데 주문만 실패하고 이상 조건으로 바꾸면 세 건 모두 통과합니다.](assets/wide-test.ko.webp)
 
-이 실수를 잡은 건 **5만 원짜리 주문을 넣은 테스트**입니다. 하네스는 그 테스트를 에이전트 대화 밖에서 실행하고 결과를 읽습니다. 기본 설정에서는 테스트가 실패하거나, 건너뛰거나, 한 건도 실행되지 않으면 작업을 완료로 표시할 수 없습니다.
+사람이 "49,999원, 50,000원, 50,001원 다 넣어 봐"라고 지시하지 않아도 뒤에서 이렇게 돌아갑니다.
 
-### 누가 무엇을 하나요?
-
-사람이 직접 하는 일은 **1번(말하기)**과 **5번(보고 합치기)**뿐입니다. 나머지는 AI와 하네스가 자동으로 처리합니다.
-
-| 순서 | 하는 일 |
+| 순서 | 뒤에서 일어나는 일 |
 |---|---|
-| **1 · 나 (마스터)** | 원하는 동작과 잘못되면 곤란한 상황을 말로 적습니다. 이 작업 한 건을 **일감**(`slice`)이라고 부릅니다. |
-| **2 · 코딩 에이전트** | 명세·기능·테스트를 만들고 Git에 커밋합니다. 코드를 먼저 작성해도 됩니다. |
-| **3 · 새 검토 세션** | 검토가 필요할 때만 별도 사본에서 코드를 직접 실행합니다. 발견한 문제를 고치고 처리 내역을 남깁니다. |
-| **4 · 하네스** | 프로젝트가 정한 필수 검사(**게이트**)를 실행합니다. 결과는 `reports/gate_report.json`에 남습니다. |
-| **5 · 나 (마스터)** | 검사와 지적 사항을 확인한 뒤 병합 시점을 직접 결정합니다. |
+| **1 · 내 한마디** | 바라는 동작만 평소 말하듯 던집니다. |
+| **2 · 코딩 에이전트** | 프로젝트 규칙(`AGENTS.md`)에 따라 핵심 동작과 실패 경계(50,000원 등)를 테스트로 짜고 커밋합니다. |
+| **3 · 새 검토 세션** | 고위험이거나 작은 수정 범위를 넘어서는 변경이면 **아예 다른 새 세션**이 별도 사본에서 코드를 직접 돌려 보고 놓친 구멍을 짚습니다. *(작고 안전한 수정은 생략)* |
+| **4 · 하네스 검사** | 에이전트 대화 밖에서 테스트와 코드 규칙을 직접 돌립니다. 실패하거나 건너뛰거나 실행된 테스트가 0건이면 완료 처리가 막힙니다. |
+| **5 · 내 결정** | 통과 결과와 남은 쟁점만 보고 합칠 시점을 정합니다. |
 
 <details>
-<summary>다섯 단계와 실패했을 때 돌아가는 경로 보기</summary>
+<summary>전체 흐름도와 실패했을 때 되돌아가는 경로 보기</summary>
 
-![시작, 구현, 선택 검토, 필수 검사, 종료 순으로 진행합니다. 반려되면 수정 사항을 기록하고, 검사에 실패하면 코드를 고친 뒤 필수 검사를 다시 실행합니다.](assets/wide-flow.ko.webp)
+![시작, 구현, 선택 검토, 필수 검사, 종료 순으로 진행합니다. 반려되면 수정 사항을 기록하고 검사에 실패하면 코드를 고친 뒤 필수 검사를 다시 실행합니다.](assets/wide-flow.ko.webp)
 
 </details>
 
 ## 2. 설치 및 시작
 
-**에이전트에게 말로 한 번에 시작하세요.**
-
-1. `tdd_agent_harness` 저장소를 받아 AI 에이전트(Codex · Claude · Antigravity 등)로 엽니다.
-2. 아래 문장을 그대로 말합니다. *(전역 스킬 `/harness-new-repo`를 등록해 두면 어느 폴더에서나 바로 호출할 수 있습니다.)*
+이 저장소(`tdd_agent_harness`)를 받아 평소 쓰는 코딩 에이전트(Codex · Claude · Antigravity 등)로 열고 한 줄만 시키세요. *(전역 스킬 `/harness-new-repo`를 등록해 두면 어느 폴더에서나 바로 부를 수 있습니다.)*
 
 ```text
 이 하네스로 옆 폴더 ../my-project에 새 Python 프로젝트(my_project) 만들어 주고 환경까지 준비해 줘.
@@ -50,12 +47,12 @@
 
 ![젬쨩이 양손에 폴더를 하나씩 들고 묻습니다. “어느 거 찾는데?”](assets/gem-folders.ko.webp)
 
-이제 옆에 두 폴더가 있습니다. **실제 작업은 `my-project`에서 하세요.** `tdd_agent_harness`는 새 프로젝트를 만들거나 현황판을 열 때 씁니다.
+옆에 `my-project` 폴더가 새로 생기고 그 안에 에이전트 행동 규칙(`AGENTS.md` · `CLAUDE.md`)과 검사 도구가 함께 깔립니다. **실제 개발은 `my-project` 폴더를 열어서 하세요.** 원본 `tdd_agent_harness`는 다른 새 프로젝트를 만들거나 현황판을 열 때만 씁니다.
 
 <details>
-<summary>터미널에서 직접 설치하고 싶다면 (수동 명령 · 환경 점검)</summary>
+<summary>터미널에서 직접 명령어로 설치하기</summary>
 
-새 Python 프로젝트로 시작합니다. Git에 커밋할 이름과 이메일이 설정돼 있어야 하며, `python`은 Python 3.12 이상입니다(가상환경 전까지 Windows `py -3.12`, macOS/Linux `python3`).
+Git 작성자 이름과 이메일이 설정돼 있어야 하며 Python 3.12 이상이 필요합니다(가상환경 전에는 Windows `py -3.12` · macOS/Linux `python3`).
 
 ```bash
 git clone https://github.com/rech4210/tdd_agent_harness.git
@@ -71,7 +68,7 @@ python adapters/python/setup_env.py --dry-run
 python adapters/python/setup_env.py
 ```
 
-설치가 끝나면 자동으로 환경을 점검합니다. 다시 점검하거나 직접 명령을 칠 때는 `.venv`의 Python을 사용하세요.
+설치가 끝나면 환경 점검까지 자동으로 돕니다. 나중에 다시 점검할 때는 `.venv` 안의 Python으로 실행하세요.
 
 **Windows PowerShell**
 
@@ -90,42 +87,38 @@ source .venv/bin/activate
 </details>
 
 > [!NOTE]
-> **별도 AI 검토를 켜고 싶을 때(선택)**: 격리 실행(`--probe`)을 지원하는 Codex CLI가 필요합니다(`--agent claude` 선택 시 Claude CLI도 필요). 아래 작은 배송비 예제는 검토를 생략할 수 있습니다.
+> **독립 AI 검토(선택)**: 새 세션 격리 검토(`--probe`)에는 로컬 Codex CLI가 필요합니다(`--agent claude` 지정 시 Claude CLI 추가). Codex CLI가 없어도 작고 단순한 작업의 필수 검사는 그대로 돌아갑니다.
 
 ## 3. 첫 기능 만들기
 
-`my-project`에서 코딩 에이전트에게 아래 문장을 그대로 건네세요. **당신이 할 일은 이 한 마디가 전부입니다.**
+`my-project` 폴더를 코딩 에이전트로 열고 평소처럼 말만 건네세요.
 
 ```text
-주문 금액이 5만 원 이상이면 배송비는 0원, 그보다 적으면 3천 원이야.
-WO-01로 명세와 일감 설정을 먼저 커밋하고 하네스에서 시작해 줘.
-49,999원, 50,000원, 50,001원을 각각 테스트해 줘.
-구현을 커밋한 뒤 step.py 안내를 따르고, 검사 결과와 남은 문제를 보여 줘.
-병합과 푸시는 내가 할게.
+주문 5만 원부터 무료 배송이고 그 밑으로는 배송비 3천 원이야. 배송비 계산 기능 만들어 줘.
 ```
 
-에이전트가 뒤에서 명세·슬라이스 등록, 구현·테스트 커밋, 필요 시 새 세션 검토(`--probe`), 필수 게이트 검사(`G1·G2·G7`)까지 순서대로 실행하고 보고합니다.
+작업 번호나 실행 명령은 몰라도 됩니다. 폴더에 깔린 `AGENTS.md` 규칙을 보고 에이전트가 알아서 작업을 등록하고 코드와 테스트를 커밋한 뒤 필요한 검토와 필수 검사까지 마치고 돌아옵니다. 미리 위임해 둔 범위가 아니면 병합과 푸시 전에는 멈춰서 물어봅니다.
 
 ![검사표를 읽는 젬쨩. “다 통과했어. 합칠지는 네가 정해.”](assets/gem-workflow.ko.webp)
 
-완료되면 `wo01-closed` 태그가 생깁니다. 검토에서 수정 요청(`REVISE`)을 받았다면 AI가 합치기 전 지적을 처리하고 기록한 뒤 검사로 넘어갑니다. 같은 검토를 반복할 필요는 없습니다.
+검토 세션이 수정 요청을 내더라도 에이전트가 합치기 전 지적만 고쳐 기록하고 바로 필수 검사로 넘어가므로 같은 검토를 되풀이하지 않습니다.
 
-### 명령어 대신 말로 쓰는 스킬 (5종)
+### 쓰다 보면 찾게 되는 스킬 5가지
 
-전역 스킬(`skills/global/*`)은 `~/.agents/skills/`에, 프로젝트 스킬(`templates/skills/*`)은 소비 저장소의 `.agents/skills/` 또는 `.claude/skills/`에 복사해 슬래시 명령으로 씁니다. *(기본은 한국어, 영어로 물으면 영어로 답합니다.)*
+스킬 파일을 도구 폴더(`skills/global/*` → `~/.agents/skills/`, `templates/skills/*` → 프로젝트의 `.agents/skills/` · `.claude/skills/`)에 넣어 두면 슬래시 명령이나 말로 바로 부를 수 있습니다. 에이전트에게 *"하네스 스킬 등록해 줘"* 라고 시켜도 됩니다.
 
-| 스킬 | 언제 말하나요? | 위치 |
+| 스킬 | 이럴 때 부릅니다 | 안내 |
 |:---|:---|:---|
-| `/harness-new-repo` | 새 소비 저장소 생성 · 기획서 연결 · 초기 점검 | [설명](skills/global/harness-new-repo/SKILL.md) |
-| `/harness-install` | PC 환경 점검 · 상류/소비 저장소 판별 · 업그레이드 | [설명](skills/global/harness-install/SKILL.md) |
-| `/handoff` | 세션·모델 전환 시 저장소 상태·대화 맥락 인계 | [설명](templates/skills/handoff/SKILL.md) |
-| `/harness-models` | 에이전트별 모델 · effort · fallback · 세션 방식 변경 | [설명](templates/skills/harness-models/SKILL.md) |
-| `/harness-info` | 현재 프로젝트의 게이트·설정·막힌 원인 읽기 전용 질문 | [설명](templates/skills/harness-info/SKILL.md) |
+| `/harness-new-repo` | 새 프로젝트 폴더를 만들고 기획서 연결·초기 세팅까지 한 번에 맡길 때 | [SKILL.md](skills/global/harness-new-repo/SKILL.md) |
+| `/harness-install` | 이 PC에 필요한 도구가 다 깔렸는지 확인하거나 하네스를 업데이트할 때 | [SKILL.md](skills/global/harness-install/SKILL.md) |
+| `/handoff` | 다른 모델이나 새 세션으로 갈아타면서 지금까지 한 일과 막힌 맥락을 넘길 때 | [SKILL.md](templates/skills/handoff/SKILL.md) |
+| `/harness-models` | 역할별 에이전트 모델·강도(effort)·대체 모델을 확인하거나 바꿀 때 | [SKILL.md](templates/skills/harness-models/SKILL.md) |
+| `/harness-info` | 아무것도 바꾸지 않고 지금 검사 규칙이나 막힌 이유만 물어볼 때 | [SKILL.md](templates/skills/harness-info/SKILL.md) |
 
 <details>
-<summary><b>직접 손으로 해 보기</b>　파일 4개 수동 예제 · 뒤에서 AI가 돌리는 명령 · 게이트 목록</summary>
+<summary><b>내부 동작이 궁금하다면</b>　수동 4파일 예제 · 에이전트가 뒤에서 치는 명령 · 게이트 목록</summary>
 
-**① 할 일을 등록합니다.** `specs/shipping/spec.md`에 배송비 규칙을 저장하고, `config/slices.toml` 끝에 아래를 추가합니다.
+**① 할 일을 등록합니다.** `specs/shipping/spec.md`에 배송비 규칙을 저장한 뒤 `config/slices.toml` 끝에 작업 한 건(**일감**, `slice`)을 추가합니다.
 
 ```toml
 [slice.WO-01]
@@ -165,7 +158,7 @@ def test_above() -> None:
     assert shipping_fee(50_001) == 0
 ```
 
-**③ 검사 → 수정 → 커밋합니다.** 첫 실행은 `test_at`에서 실패하고, `>`를 `>=`로 고치면 `G2 PASS`가 나옵니다.
+**③ 검사 → 수정 → 커밋합니다.** 첫 실행은 `test_at`에서 실패합니다. `>`를 `>=`로 고치면 `G2 PASS`가 나오고 이후 아래 ④의 `verify`와 `close`를 실행하면 `reports/gate_report.json` 기록과 `wo01-closed` 태그가 남습니다.
 
 ```bash
 python harness/run_gates.py --role implementer --base HEAD --only G2
@@ -192,53 +185,53 @@ git commit -m "Implement shipping fee and test threshold"
 | **G5** | 통합 | 선택 활성화 (실제 DB·동시성) |
 | **G7** | 정적 품질 | `xenon` · `mypy --strict` · `bandit` |
 
-*(옛 `GA`, `G0`, `GS`, `GT`, `GC`, `G6` 항목이 남아 있으면 `run_gates.py`가 건너뛰고 안내합니다.)*
+*(옛 `GA` · `G0` · `GS` · `GT` · `GC` · `G6` 항목이 남아 있으면 `run_gates.py`가 건너뛰고 안내합니다.)*
 
-기본 필수 검사는 `G1`, `G2`, `G7`입니다(`G3` 참고용). `config/gates.toml`에서 선택 검사와 적용 경로를 정합니다.
+기본 필수 검사는 `G1` · `G2` · `G7`입니다(`G3` 참고용). `config/gates.toml`에서 선택 검사와 적용 경로를 정합니다.
 
 </details>
 
 ## 4. 작업 현황판
 
-**여러 프로젝트를 오갈 때**는 별자리 지도의 중심 별 주변에서 진행 상황을 훑고, 일감 탭에서 멈춘 이유를 확인하세요. 아래 화면은 예시 프로젝트 `demo-shop`입니다.
+여러 프로젝트에 에이전트를 동시에 돌릴 때 **어디가 순항 중이고 어디서 내 답을 기다리는지** 한 화면에 모아 보여 줍니다. 아래는 예시 프로젝트 `demo-shop`입니다.
 
 ![젬쨩이 손바닥 위의 별자리를 바라봅니다. “별자리 하나가 일감 하나야.”](assets/gem-map.ko.webp)
 
 ![별자리 지도: 중심 별을 둘러싼 6개 일감 별자리와 상태 범례](assets/board-map.png)
 
-`tdd_agent_harness` 폴더에서 에이전트에게 *"현황판 열어 줘"* 라고 말하거나 아래 명령으로 엽니다.
+`tdd_agent_harness` 폴더에서 에이전트에게 *"현황판 열어 줘"* 라고 말하거나 아래 명령으로 띄웁니다.
 
 ```bash
 python -c "import sys; sys.path.insert(0, 'board'); import board; board.serve('.', open_browser=True)"
 ```
 
 <details>
-<summary>일감별 검토 결과와 단계별 타임라인 보기</summary>
+<summary>승인 알림과 되돌아간 타임라인 화면 보기</summary>
 
 ![젬쨩이 알림을 가리킵니다. “잠깐, 위에 승인 요청 떴어.”](assets/gem-items.ko.webp)
 
-**일감** 탭에서 승인 요청과 해당 일감의 현재 단계를 함께 확인하세요.
+**일감** 탭에서는 내 결정을 기다리는 질문과 각 작업이 멈춘 단계를 바로 확인합니다.
 
 ![일감 탭: 승인 대기 알림, 작업 계획 사이드바, 진행 중·반려 일감 카드](assets/board-items.png)
 
 ![젬쨩이 안경을 고쳐 씁니다. “어디서 꼬였지? 좀 돌려 보자.”](assets/gem-timeline.ko.webp)
 
-**별길** 탭에서 시간 슬라이더를 왼쪽으로 옮기면 일감이 어느 단계로 돌아갔는지 볼 수 있어요.
+**별길** 탭에서 시간 막대를 왼쪽으로 감아 보면 어느 단계에서 되돌아왔는지 한눈에 보입니다.
 
 ![별길: 단계별 컬럼과 타임라인 슬라이더, 되돌아간 길](assets/board-flow.png)
 
 </details>
 
 > [!NOTE]
-> **기본 안전 동작 · 언어 전환**: 현황판은 기본으로 로컬 기록만 읽기 전용 조회합니다. 실시간 Claude · AGY 한도 조회는 `HARNESS_BOARD_QUOTA_LIVE=1` 설정 후 현황판을 새로 시작(이미 실행 중이면 종료 후 재시작)할 때만 동작합니다([보안 안내](SECURITY.md)).
-> **영어 UI**: 기본은 한국어입니다. 현황판 오른쪽 위 `EN` 버튼(또는 `?lang=en`)으로 영어로 바꿀 수 있고, CLI도 `HARNESS_LANG=en` 또는 `--lang en`을 지원합니다.
+> **기본 안전 동작 · 영어 전환**: 현황판은 기본으로 로컬 기록만 읽기 전용 조회합니다. 실시간 Claude · AGY 한도 조회는 `HARNESS_BOARD_QUOTA_LIVE=1` 설정 후 현황판을 새로 시작(이미 실행 중이면 종료 후 재시작)할 때만 켜집니다([보안 안내](SECURITY.md)).
+> 기본 화면은 한국어이며 오른쪽 위 `EN` 버튼(또는 `?lang=en`)으로 영어로 바꿀 수 있습니다. 핵심 진행 CLI 4종(`flow.py` · `step.py` · `resume.py` · `doctor.py`)도 `HARNESS_LANG=en` 또는 `--lang en`을 지원합니다.
 
 ## 필요할 때 찾아보기
 
 <details>
 <summary>이미 만든 프로젝트에 하네스 업데이트 적용하기</summary>
 
-에이전트에게 *"상류 `core-v0.9` 기준으로 업그레이드 미리보기 해 줘"* 라고 시키거나, `my-project`에서 직접 아래를 실행하세요.
+`my-project`에서 에이전트에게 *"상류 `core-v0.9` 기준으로 하네스 업그레이드 미리보기 해 줘"* 라고 시키거나 직접 아래를 실행하세요.
 
 ```bash
 python harness/upgrade.py --remote upstream --ref core-v0.9 --dry-run
