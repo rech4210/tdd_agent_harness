@@ -14,7 +14,7 @@
 
 Suppose the agent writes `>`. Orders just above and below the threshold look fine. **At exactly ₩50,000 the customer pays an extra ₩3,000.** We tested all three orders. The headings show order totals and each row shows the shipping fees.
 
-![Using greater than fails only at ₩50,000. Greater than or equal passes all three shipping tests.](assets/shipping.svg)
+![Using greater than fails only at ₩50,000. Greater than or equal passes all three shipping tests.](assets/gem-shipping.en.webp)
 
 The **boundary test** catches the bug. The harness runs that test outside the coding session and checks the report. By default, a failed, skipped or empty test run blocks completion.
 
@@ -31,7 +31,9 @@ The **boundary test** catches the bug. The harness runs that test outside the co
 <details>
 <summary>See the workflow and retry paths</summary>
 
-![Implementation, optional isolated review, required checks, close and manual merge](assets/flow.en.svg)
+![Implementation, optional isolated review, required checks, close and manual merge](assets/gem-workflow.en.webp)
+
+[Open the swimlane diagram and retry paths](assets/flow.en.svg)
 
 </details>
 
@@ -205,6 +207,8 @@ G1, G2 and G7 are required by default. G3 is advisory. See `config/gates.toml` f
 
 **Switching between projects?** Scan the constellation map for activity, then open an item to see what is blocking it. These screenshots show a sample project, `demo-shop`.
 
+![The center star represents the project. Each constellation is one task.](assets/gem-map.en.webp)
+
 ![Constellation map showing six demo work items around the center star with status legend](assets/board-map.png)
 
 From the **`tdd_agent_harness` folder** you cloned earlier, run this to view local work history in your browser.
@@ -216,7 +220,11 @@ python -c "import sys; sys.path.insert(0, 'board'); import board; board.serve('.
 <details>
 <summary>See review details and the timeline</summary>
 
+![Check the approval request at the top for a blocked task.](assets/gem-items.en.webp)
+
 ![Items tab showing pending approval banner, work plan sidebar, and active/returned cards](assets/board-items.png)
+
+![Rewind the timeline to see which stage the task returned to.](assets/gem-timeline.en.webp)
 
 ![Flow tab showing stage columns, timeline slider, and return arcs](assets/board-flow.png)
 
@@ -252,7 +260,9 @@ python harness/upgrade.py --remote upstream --ref core-v0.9 --dry-run
 python harness/upgrade.py --remote upstream --ref core-v0.9
 ```
 
-![Consumer project and upstream harness layout showing upgrade.py sync from tdd_agent_harness plus board/ and skills/](assets/structure.en.svg)
+![Consumer project and upstream harness layout showing upgrade.py sync from tdd_agent_harness plus board/ and skills/](assets/gem-folders.en.webp)
+
+[Open the detailed folder diagram](assets/structure.en.svg)
 
 </details>
 

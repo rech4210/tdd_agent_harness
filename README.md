@@ -14,7 +14,7 @@
 
 AI가 배송비 계산식에 `>`를 썼다고 해 볼게요. 49,999원과 50,001원 주문은 맞게 처리해도, **정확히 50,000원일 때 3,000원을 잘못 받습니다.** 아래는 세 주문을 실제로 테스트한 결과입니다. 위쪽 숫자는 주문액, 체크 옆 숫자는 배송비예요.
 
-![주문액 49,999원, 50,000원, 50,001원의 배송비를 테스트했습니다. 초과 조건에서는 가운데 주문만 실패하고 이상 조건으로 바꾸면 세 건 모두 통과합니다.](assets/shipping.svg)
+![주문액 49,999원, 50,000원, 50,001원의 배송비를 테스트했습니다. 초과 조건에서는 가운데 주문만 실패하고 이상 조건으로 바꾸면 세 건 모두 통과합니다.](assets/gem-shipping.ko.webp)
 
 이 실수를 잡은 건 **5만 원짜리 주문을 넣은 테스트**입니다. 하네스는 그 테스트를 에이전트 대화 밖에서 실행하고 결과를 읽습니다. 기본 설정에서는 테스트가 실패하거나, 건너뛰거나, 한 건도 실행되지 않으면 작업을 완료로 표시할 수 없습니다.
 
@@ -31,7 +31,9 @@ AI가 배송비 계산식에 `>`를 썼다고 해 볼게요. 49,999원과 50,001
 <details>
 <summary>다섯 단계와 실패했을 때 돌아가는 경로 보기</summary>
 
-![구현과 커밋, 필요시 격리 검토, 필수 검사, 종료와 수동 병합](assets/flow.ko.svg)
+![구현과 커밋, 필요시 격리 검토, 필수 검사, 종료와 수동 병합](assets/gem-workflow.ko.webp)
+
+[역할별 흐름도와 재검사 경로 보기](assets/flow.ko.svg)
 
 </details>
 
@@ -211,6 +213,8 @@ python adapters/tools/handoff.py check                      # 인계 상태 확�
 
 **여러 프로젝트를 오갈 때**는 별자리 지도에서 진행 상황을 훑고, 일감 탭에서 멈춘 이유를 확인하세요. 아래 화면은 예시 프로젝트 `demo-shop`입니다.
 
+![가운데 별은 프로젝트, 주변 별자리는 각각 일감 하나예요.](assets/gem-map.ko.webp)
+
 ![별자리 지도: 중심 별을 둘러싼 6개 일감 별자리와 상태 범례](assets/board-map.png)
 
 처음에 복제한 **`tdd_agent_harness` 폴더**에서 실행하면 이 PC의 작업 기록을 읽어 브라우저에 표시합니다.
@@ -222,7 +226,11 @@ python -c "import sys; sys.path.insert(0, 'board'); import board; board.serve('.
 <details>
 <summary>일감별 검토 결과와 단계별 타임라인 보기</summary>
 
+![멈춘 일감은 맨 위의 승인 요청부터 확인하세요.](assets/gem-items.ko.webp)
+
 ![일감 탭: 승인 대기 알림, 작업 계획 사이드바, 진행 중·반려 일감 카드](assets/board-items.png)
+
+![시간을 되감아 어느 단계로 되돌아왔는지 확인하세요.](assets/gem-timeline.ko.webp)
 
 ![별길: 단계별 컬럼과 타임라인 슬라이더, 되돌아간 길](assets/board-flow.png)
 
@@ -258,7 +266,9 @@ python harness/upgrade.py --remote upstream --ref core-v0.9 --dry-run
 python harness/upgrade.py --remote upstream --ref core-v0.9
 ```
 
-![내 프로젝트 폴더와 상류 하네스 저장소 구조: my-project와 tdd_agent_harness 간 upgrade.py 동기화 및 board/, skills/ 배치](assets/structure.ko.svg)
+![내 프로젝트 폴더와 상류 하네스 저장소 구조: my-project와 tdd_agent_harness 간 upgrade.py 동기화 및 board/, skills/ 배치](assets/gem-folders.ko.webp)
+
+[폴더별 세부 구성 보기](assets/structure.ko.svg)
 
 </details>
 
