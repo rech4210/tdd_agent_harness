@@ -3,18 +3,23 @@
 Core 점검: git 저장소인가 · 설정 파일이 있는가 · 어댑터를 불러올 수 있는가 · 역할 배정 검사가 통과하는가
 어댑터 점검: 어댑터가 doctor() 를 제공하면 그 결과를 함께 보여 준다 (도구 설치 여부 등)
 
-사용: python harness/doctor.py
+사용: python harness/doctor.py [--lang ko|en]
 종료 코드: 0 준비됨, 1 문제 있음
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+HARNESS_DIR = Path(__file__).resolve().parent
+ROOT = HARNESS_DIR.parent
+if str(HARNESS_DIR) not in sys.path:
+    sys.path.insert(0, str(HARNESS_DIR))
+import i18n  # noqa: E402
 
 
 def check(name: str, ok: bool, detail: str = "") -> bool:
@@ -54,23 +59,39 @@ def _rerun_hint(root: Path) -> str:
     exe = _find_local_venv_python(root)
     if exe is not None:
         rel = str(exe.relative_to(root))
-        return f"저장소 가상환경으로 다시 실행: {rel} harness/doctor.py"
-    return "Python 3.12+ 로 다시 실행: Windows는 'py -3.12 harness/doctor.py', 그 밖은 'python3.12 harness/doctor.py'"
+        return i18n.t(
+            f"저장소 가상환경으로 다시 실행: {rel} harness/doctor.py",
+            f"Re-run with the repository virtual environment: {rel} harness/doctor.py",
+        )
+    return i18n.t(
+        "Python 3.12+ 로 다시 실행: Windows는 'py -3.12 harness/doctor.py', 그 밖은 'python3.12 harness/doctor.py'",
+        "Re-run with Python 3.12+: on Windows 'py -3.12 harness/doctor.py', otherwise 'python3.12 harness/doctor.py'",
+    )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     for _stream in (sys.stdout, sys.stderr):
         if hasattr(_stream, "reconfigure"):
             try:
                 _stream.reconfigure(encoding="utf-8", errors="replace")
             except (AttributeError, ValueError, OSError):
                 pass
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    i18n.set_lang(i18n.parse_lang_early(raw_argv))
+    ap = argparse.ArgumentParser(description=i18n.t("환경 점검 (S7)", "Environment check (S7)"))
+    i18n.add_lang_arg(ap)
+    args = ap.parse_args(raw_argv)
+    i18n.set_lang(args.lang)
+
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
     if sys.version_info < (3, 12):
         # 3.12 미만에서는 tomllib 등 3.12+ 전용 import 전에 안내만 보여 주고 종료한다.
-        check("Python 버전", False, f"{py_ver} (3.12+ 필요)")
-        print(f"안내: {_rerun_hint(ROOT)}")
-        print("\n문제 있음: 위의 BAD 항목을 고친 뒤 다시 실행한다")
+        check(i18n.t("Python 버전", "Python version"), False, i18n.t(f"{py_ver} (3.12+ 필요)", f"{py_ver} (3.12+ required)"))
+        print(f"{i18n.t('안내', 'Hint')}: {_rerun_hint(ROOT)}")
+        print(i18n.t(
+            "\n문제 있음: 위의 BAD 항목을 고친 뒤 다시 실행한다",
+            "\nIssues found: fix the BAD items above and re-run",
+        ))
         return 1
 
     import tomllib
@@ -79,7 +100,7 @@ def main() -> int:
     from paths import ASSIGNMENTS, CONFIG, GATES, ROLES, SLICES
 
     ok = True
-    ok &= check("Python 버전", True, f"{py_ver} (3.12+ 필요)")
+    ok &= check(i18n.t("Python 버전", "Python version"), True, i18n.t(f"{py_ver} (3.12+ 필요)", f"{py_ver} (3.12+ required)"))
     inside = subprocess.run(
         ["git", "rev-parse", "--is-inside-work-tree"],
         cwd=ROOT,
@@ -88,27 +109,34 @@ def main() -> int:
         encoding="utf-8",
         errors="replace",
     )
-    ok &= check("git 저장소", inside.stdout.strip() == "true", "바뀐 파일을 git 으로 본다")
-    ok &= check("설정 위치", CONFIG.is_dir(), str(CONFIG.relative_to(ROOT)))
+    ok &= check(
+        i18n.t("git 저장소", "git repository"),
+        inside.stdout.strip() == "true",
+        i18n.t("바뀐 파일을 git 으로 본다", "Tracks changed files with git"),
+    )
+    ok &= check(i18n.t("설정 위치", "Config directory"), CONFIG.is_dir(), str(CONFIG.relative_to(ROOT)))
     for path in (GATES, ROLES, SLICES, ASSIGNMENTS):
         exists = path.is_file()
-        ok &= check(f"설정 {path.name}", exists)
+        ok &= check(i18n.t(f"설정 {path.name}", f"Config {path.name}"), exists)
         if exists:
             try:
                 tomllib.loads(path.read_text(encoding="utf-8"))
             except tomllib.TOMLDecodeError as e:
-                ok &= check(f"  {path.name} 문법", False, str(e))
+                ok &= check(i18n.t(f"  {path.name} 문법", f"  {path.name} syntax"), False, str(e))
     try:
         adapter = load_adapter()
-        ok &= check("어댑터", True, adapter.__name__)
+        ok &= check(i18n.t("어댑터", "Adapter"), True, adapter.__name__)
         if hasattr(adapter, "doctor"):
             for name, good, detail in adapter.doctor():
                 ok &= check(f"  {name}", good, detail)
     except Exception as e:  # 점검 도구이므로 원인을 보여 주고 실패로 끝낸다
-        ok &= check("어댑터", False, f"{type(e).__name__}: {e}")
+        ok &= check(i18n.t("어댑터", "Adapter"), False, f"{type(e).__name__}: {e}")
     if not ok and _find_local_venv_python(ROOT) is not None:
-        print(f"안내: {_rerun_hint(ROOT)}")
-    print("\n준비됨" if ok else "\n문제 있음: 위의 BAD 항목을 고친 뒤 다시 실행한다")
+        print(f"{i18n.t('안내', 'Hint')}: {_rerun_hint(ROOT)}")
+    print(i18n.t(
+        "\n준비됨" if ok else "\n문제 있음: 위의 BAD 항목을 고친 뒤 다시 실행한다",
+        "\nReady" if ok else "\nIssues found: fix the BAD items above and re-run",
+    ))
     return 0 if ok else 1
 
 

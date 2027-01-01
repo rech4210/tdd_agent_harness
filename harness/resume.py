@@ -28,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from events import current_base_tag_record, log_event, read_events  # noqa: E402
 from explain import explain_resume_decision  # noqa: E402
+import i18n  # noqa: E402
 import textio  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,38 +67,47 @@ def tag_names(sha: str) -> tuple[str, str]:
         try:
             h = tomllib.loads(text).get("harness", {})
         except Exception as err:  # (r1 H201-08) 깨진 게이트 설정은 기본 태그 패턴으로 넘기지 않는다
-            raise ValueError(f"{GATES_REL} 깨짐: {err}") from err
+            raise ValueError(i18n.t(f"{GATES_REL} 깨짐: {err}", f"Invalid {GATES_REL}: {err}")) from err
     if not isinstance(h, dict):
-        raise ValueError(f"{GATES_REL} [harness] 가 표가 아닙니다")
+        raise ValueError(i18n.t(f"{GATES_REL} [harness] 가 표가 아닙니다", f"{GATES_REL} [harness] must be a table"))
     b = h.get("base_tag", "{compact}-base")
     c = h.get("closed_tag", "{compact}-closed")
     if not (isinstance(b, str) and b.strip() and isinstance(c, str) and c.strip()):
-        raise ValueError(f"{GATES_REL} base_tag · closed_tag 는 비어 있지 않은 문자열이어야 합니다")
+        raise ValueError(i18n.t(
+            f"{GATES_REL} base_tag · closed_tag 는 비어 있지 않은 문자열이어야 합니다",
+            f"{GATES_REL} base_tag and closed_tag must be non-empty strings",
+        ))
     return b, c
 
 
 def load_slices(sha: str) -> list[dict]:
     text = show(sha, SLICES_REL)
     if text is None:
-        raise ValueError(f"슬라이스 설정이 없습니다: {SLICES_REL} ({sha[:10]})")
+        raise ValueError(i18n.t(
+            f"슬라이스 설정이 없습니다: {SLICES_REL} ({sha[:10]})",
+            f"Slice config missing: {SLICES_REL} ({sha[:10]})",
+        ))
     doc = tomllib.loads(text)
     table = doc.get("slice", {})
     if not isinstance(table, dict):
-        raise ValueError("[slice] 표가 아닙니다")
+        raise ValueError(i18n.t("[slice] 표가 아닙니다", "[slice] must be a table"))
     out = []
     for sid, cfg in table.items():
         if not isinstance(cfg, dict):
-            raise ValueError(f"[slice.{sid}] 표가 아닙니다")
+            raise ValueError(i18n.t(f"[slice.{sid}] 표가 아닙니다", f"[slice.{sid}] must be a table"))
         deps = cfg.get("depends", [])
         if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
-            raise ValueError(f"[slice.{sid}].depends 는 문자열 목록이어야 합니다")
+            raise ValueError(i18n.t(f"[slice.{sid}].depends 는 문자열 목록이어야 합니다", f"[slice.{sid}].depends must be a list of strings"))
         hold = cfg.get("hold")
         if hold is not None and not (isinstance(hold, str) and hold.strip()):
             # (r1 H201-08) 빈 hold 는 보류인지 해제인지 알 수 없다 — 줄을 지우거나 이유를 적는다
-            raise ValueError(f"[slice.{sid}].hold 는 비어 있지 않은 문자열이어야 합니다(해제는 줄을 지움)")
+            raise ValueError(i18n.t(
+                f"[slice.{sid}].hold 는 비어 있지 않은 문자열이어야 합니다(해제는 줄을 지움)",
+                f"[slice.{sid}].hold must be a non-empty string (remove the line to clear)",
+            ))
         wo = cfg.get("wo", sid)
         if not (isinstance(wo, str) and wo.strip()):
-            raise ValueError(f"[slice.{sid}].wo 는 비어 있지 않은 문자열이어야 합니다")
+            raise ValueError(i18n.t(f"[slice.{sid}].wo 는 비어 있지 않은 문자열이어야 합니다", f"[slice.{sid}].wo must be a non-empty string"))
         out.append({"id": sid, "wo": wo.strip(), "depends": deps, "hold": hold.strip() if hold else None})
     return out
 
@@ -354,21 +364,21 @@ def open_waits(events: list[dict], finished) -> list[str]:
             count[key] = count.get(key, 0) + 1
         else:
             count[key] = max(0, count.get(key, 0) - 1)
-    return [f"{wo or '-'} {stage}" + (" (사람 작업)" if pair == "work" else "")
+    return [f"{wo or '-'} {stage}" + (i18n.t(" (사람 작업)", " (human task)") if pair == "work" else "")
             for (pair, wo, stage), n in count.items() if n > 0 and not finished(wo)]
 
 
 def decide(main_ref: str) -> dict:
     p_main = git("rev-parse", "--verify", "--quiet", main_ref + "^{commit}")
     if p_main.returncode != 0:
-        raise ValueError(f"가지를 찾을 수 없습니다: {main_ref}")
+        raise ValueError(i18n.t(f"가지를 찾을 수 없습니다: {main_ref}", f"Branch not found: {main_ref}"))
     main_sha = p_main.stdout.strip()
     slices = load_slices(main_sha)
     base_pat, closed_pat = tag_names(main_sha)
     try:
         events = read_events()
     except Exception as err:
-        raise ValueError(f"reports/events.jsonl 손상: {err}") from err
+        raise ValueError(i18n.t(f"reports/events.jsonl 손상: {err}", f"Corrupted reports/events.jsonl: {err}")) from err
 
     def res(decision: str, target: str | None, reason: str, kind: str | None = None) -> dict:
         nxt = f"python harness/step.py --slice {target}" if target else None
@@ -417,14 +427,19 @@ def decide(main_ref: str) -> dict:
 
     waits = open_waits(events, ok)
     if waits:
-        return res("wait", None, "열린 사람 대기: " + ", ".join(waits))
+        wlist = ", ".join(waits)
+        return res("wait", None, i18n.t(f"열린 사람 대기: {wlist}", f"Open human wait(s): {wlist}"))
     # (r1 H201-03) 계획 행의 미병합 종료 태그도 병합 대기
     unmerged = [s["id"] for s in slices if state[s["id"]]["closed"] and not state[s["id"]]["merged"]]
     # (r2 H201-12②) 초안 계획이어도 미병합 종료 태그는 병합 대기
     unmerged += [r["id"] for r in all_rows if r["id"] not in declared and state[r["id"]]["closed"]
                  and not state[r["id"]]["merged"]]
     if unmerged:
-        return res("wait", None, f"종료 태그가 {main_ref} 에 병합되지 않음: " + ", ".join(unmerged))
+        ulist = ", ".join(unmerged)
+        return res("wait", None, i18n.t(
+            f"종료 태그가 {main_ref} 에 병합되지 않음: {ulist}",
+            f"Closed tag(s) not merged into {main_ref}: {ulist}",
+        ))
 
     def plan_status(s: dict) -> str | None:
         for r in rows:
@@ -439,42 +454,68 @@ def decide(main_ref: str) -> dict:
     for s in slices:
         st = state[s["id"]]
         if st["base"] and not st["closed"] and not s["hold"]:
-            return res("resume", s["id"], f"{s['id']} 진행 중(기준 태그 있음 · 종료 태그 없음) — 이어서 진행", "continue")
+            return res("resume", s["id"], i18n.t(
+                f"{s['id']} 진행 중(기준 태그 있음 · 종료 태그 없음) — 이어서 진행",
+                f"{s['id']} in progress (base tag exists, no closed tag) — continue",
+            ), "continue")
     for r in rows:
         st = state[r["id"]]
         # (r2 H201-12①) 승인된(예정 · 미결 아님) 행만 이어간다
         if (r["id"] not in declared and st["base"] and not st["closed"] and r["status"].startswith("예정")
                 and not r["pending"]):
             # (r1 H201-03) 다른 가지에서 이미 시작된 계획 행 — 새로 선언하지 않고 이어간다
-            return res("resume", r["id"], f"{r['id']} 진행 중(기준 태그 있음 · {main_ref} 의 slices.toml 에는 아직 없음) — 이어서 진행",
-                       "continue")
+            return res("resume", r["id"], i18n.t(
+                f"{r['id']} 진행 중(기준 태그 있음 · {main_ref} 의 slices.toml 에는 아직 없음) — 이어서 진행",
+                f"{r['id']} in progress (base tag exists, not yet in slices.toml on {main_ref}) — continue",
+            ), "continue")
     remaining = [s for s in slices if not state[s["id"]]["closed"] and not s["hold"]]
     for s in remaining:
         if all(ok(d) for d in s["depends"]):
-            return res("resume", s["id"], f"{s['id']} 시작 가능(의존 충족) — 다음 일", "start")
+            return res("resume", s["id"], i18n.t(
+                f"{s['id']} 시작 가능(의존 충족) — 다음 일",
+                f"{s['id']} ready to start (dependencies met)",
+            ), "start")
     # (r1 H201-05) 선언은 상태가 "예정" 인 행만 · 미결 표기 · 의존 열 없음은 선언하지 않는다
     undecl = [r for r in rows if r["id"] not in declared and not state[r["id"]]["closed"]]
     planned = [r for r in undecl if r["status"].startswith("예정")]
     blocked: list[str] = []
     for r in planned:
         if r["pending"]:
-            blocked.append(f"{r['id']} ← 결정 대기")
+            blocked.append(i18n.t(f"{r['id']} ← 결정 대기", f"{r['id']} ← awaiting decision"))
             continue
         if r["depends"] is None:
-            blocked.append(f"{r['id']} ← 의존 열(기대는 것) 없음")
+            blocked.append(i18n.t(f"{r['id']} ← 의존 열(기대는 것) 없음", f"{r['id']} ← missing depends column"))
             continue
         if all(ok(d) for d in r["depends"]):
-            d_ = res("resume", r["id"], f"{r['id']} 승인된 계획(docs/PRODUCT.md)의 다음 행 · 의존 충족 — 명세(S1)부터", "declare")
-            d_["next"] = f"S1: {r['id']} 명세 · 시험 작성, config/slices.toml 에 [slice.{r['id']}] 선언"
+            d_ = res("resume", r["id"], i18n.t(
+                f"{r['id']} 승인된 계획(docs/PRODUCT.md)의 다음 행 · 의존 충족 — 명세(S1)부터",
+                f"{r['id']} next approved row in docs/PRODUCT.md (dependencies met) — start with spec",
+            ), "declare")
+            d_["next"] = i18n.t(
+                f"S1: {r['id']} 명세 · 시험 작성, config/slices.toml 에 [slice.{r['id']}] 선언",
+                f"S1: write spec and tests for {r['id']}, declare [slice.{r['id']}] in config/slices.toml",
+            )
             return d_
         blocked.append(f"{r['id']} ← " + ", ".join(d for d in r["depends"] if not ok(d)))
     why = [f"{s['id']} ← " + ", ".join(d for d in s["depends"] if not ok(d)) for s in remaining] + blocked
     if why:
-        return res("wait", None, "남은 슬라이스를 시작할 수 없음: " + "; ".join(why))
+        wlist = "; ".join(why)
+        return res("wait", None, i18n.t(
+            f"남은 슬라이스를 시작할 수 없음: {wlist}",
+            f"Remaining slices cannot start yet: {wlist}",
+        ))
     holds = [f"{s['id']}({s['hold']})" for s in slices if s["hold"] and not state[s["id"]]["closed"]]
     holds += [f"{r['id']}({r['status']})" for r in undecl if not r["status"].startswith(("예정", "완료"))]
-    note = " — 계획 문서가 초안이라 계획 행은 보지 않음" if plan["draft"] else ""
-    return res("done", None, "남은 슬라이스 없음" + (" — 보류 · 미결: " + ", ".join(holds) if holds else "") + note)
+    note = i18n.t(
+        " — 계획 문서가 초안이라 계획 행은 보지 않음",
+        " — plan document is still a draft; plan rows skipped",
+    ) if plan["draft"] else ""
+    hlist = ", ".join(holds)
+    reason_done = i18n.t(
+        "남은 슬라이스 없음" + (f" — 보류 · 미결: {hlist}" if holds else "") + note,
+        "No remaining slices" + (f" — held/pending: {hlist}" if holds else "") + note,
+    )
+    return res("done", None, reason_done)
 
 
 def claim_path() -> Path:
@@ -524,7 +565,7 @@ class Mutex:
             except OSError:
                 if time.time() > deadline:
                     self.f.close()
-                    raise TimeoutError("선점 잠금을 얻지 못했습니다")
+                    raise TimeoutError(i18n.t("선점 잠금을 얻지 못했습니다", "Could not acquire claim lock"))
                 time.sleep(0.05)
 
     def __exit__(self, *exc: object) -> None:
@@ -560,10 +601,13 @@ def try_claim(run_id: str, d: dict) -> tuple[bool, str]:
             fresh = isinstance(ts, (int, float)) and not isinstance(ts, bool) and 0 <= now - ts < CLAIM_TTL
             if cur.get("key") == key and fresh:
                 if cur.get("run") == run_id:
-                    return True, "같은 실행"
-                return False, f"다른 실행 {cur.get('run')} 이 {d['target']} 을(를) 선점함"
+                    return True, i18n.t("같은 실행", "same run")
+                return False, i18n.t(
+                    f"다른 실행 {cur.get('run')} 이 {d['target']} 을(를) 선점함",
+                    f"Claimed by another run {cur.get('run')} for {d['target']}",
+                )
         write_atomic(path, {"key": key, "run": run_id, "target": d["target"], "ts": now})
-        return True, "새로 선점"
+        return True, i18n.t("새로 선점", "claimed")
 
 
 def release(run_id: str) -> tuple[int, str]:
@@ -571,13 +615,19 @@ def release(run_id: str) -> tuple[int, str]:
     with Mutex(path):
         exists, cur = read_claim(path)
         if not exists:
-            return 0, "선점이 없습니다."
+            return 0, i18n.t("선점이 없습니다.", "No active claim.")
         if cur is None:
-            return 2, f"선점 파일이 깨져 주인을 알 수 없습니다 — 확인 뒤 직접 지우세요: {path}"
+            return 2, i18n.t(
+                f"선점 파일이 깨져 주인을 알 수 없습니다 — 확인 뒤 직접 지우세요: {path}",
+                f"Claim file is corrupted and owner is unknown — inspect and remove manually: {path}",
+            )
         if cur.get("run") != run_id:
-            return 2, f"주인이 아닙니다: 선점 실행 {cur.get('run')}"
+            return 2, i18n.t(
+                f"주인이 아닙니다: 선점 실행 {cur.get('run')}",
+                f"Not the owner: claimed by run {cur.get('run')}",
+            )
         path.unlink()
-        return 0, "선점을 해제했습니다."
+        return 0, i18n.t("선점을 해제했습니다.", "Claim released.")
 
 
 def out(text: str, err: bool = False) -> None:
@@ -602,22 +652,28 @@ def is_unstarted_project(d: dict) -> bool:
 
 def main() -> int:
     textio.configure_stdio()
-    ap = argparse.ArgumentParser(description="종료 뒤 다음 일 판정 (resume · wait · done)")
+    raw_argv = list(sys.argv[1:])
+    i18n.set_lang(i18n.parse_lang_early(raw_argv))
+    ap = argparse.ArgumentParser(
+        description=i18n.t("종료 뒤 다음 일 판정 (resume · wait · done)", "Next-work decision after a run (resume · wait · done)")
+    )
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--main", default="main")
+    i18n.add_lang_arg(ap)
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--claim", metavar="RUN_ID")
     g.add_argument("--release", metavar="RUN_ID")
     ap.add_argument("--hook", choices=["claude"])
-    a = ap.parse_args()
+    a = ap.parse_args(raw_argv)
+    i18n.set_lang(a.lang)
     if a.hook and a.release:
-        ap.error("--hook 과 --release 는 함께 쓸 수 없습니다")
+        ap.error(i18n.t("--hook 과 --release 는 함께 쓸 수 없습니다", "--hook and --release cannot be used together"))
 
     if a.release:
         try:
             rc, msg = release(a.release)
         except Exception as err:  # noqa: BLE001
-            rc, msg = 2, f"해제 실패: {err}"
+            rc, msg = 2, i18n.t(f"해제 실패: {err}", f"Release failed: {err}")
         if a.json:
             out(json.dumps({"released": rc == 0, "message": msg}, ensure_ascii=False))
         else:
@@ -639,7 +695,7 @@ def main() -> int:
     except Exception as err:  # noqa: BLE001
         if a.hook:
             return 0
-        out(f"설정 오류: {err}", err=True)
+        out(f"{i18n.t('설정 오류', 'Config error')}: {err}", err=True)
         return 2
 
     if a.claim:
@@ -647,7 +703,7 @@ def main() -> int:
             try:
                 ok, why = try_claim(a.claim, d)
             except Exception as err:  # noqa: BLE001
-                ok, why = False, f"선점 실패: {err}"
+                ok, why = False, i18n.t(f"선점 실패: {err}", f"Claim failed: {err}")
             d["claimed"] = ok
             if not ok:
                 d.update(decision="wait", reason=why, kind=None)
@@ -659,24 +715,34 @@ def main() -> int:
                   wo=d["target"] or "", via=("hook" if a.hook else "cli"), run=a.claim)
     except Exception as err:  # noqa: BLE001
         if not a.hook:
-            out(f"경고: resume_decision 기록 실패: {err}", err=True)
+            out(f"{i18n.t('경고', 'Warning')}: resume_decision {i18n.t('기록 실패', 'log failed')}: {err}", err=True)
 
     if a.hook:
         if d["decision"] == "resume":
-            out(json.dumps({"decision": "block", "reason": f"하네스 판정 resume: {d['reason']}. 다음 명령: {d['next']}"},
-                           ensure_ascii=False))
+            reason_msg = i18n.t(
+                f"하네스 판정 resume: {d['reason']}. 다음 명령: {d['next']}",
+                f"Harness decision resume: {d['reason']}. Next: {d['next']}",
+            )
+            out(json.dumps({"decision": "block", "reason": reason_msg}, ensure_ascii=False))
         return 0
     if a.json:
         out(json.dumps(d, ensure_ascii=False, indent=2))
     elif is_unstarted_project(d):
-        out(f"판정: {explain_resume_decision(d['decision'], empty_draft=True)}")
-        out("이유: 아직 시작한 기능이 없고 계획 문서(docs/PRODUCT.md)가 초안 상태입니다.")
-        out('다음: 만들고 싶은 기능을 AI에게 말로 설명하세요. 예) "할 일을 추가하는 기능을 만들고 싶어. 하네스 절차대로 진행해 줘"')
+        lbl = explain_resume_decision(d["decision"], empty_draft=True) if not i18n.is_en() else "ready to start (new project)"
+        out(f"{i18n.t('판정', 'Decision')}: {lbl}")
+        out(i18n.t(
+            "이유: 아직 시작한 기능이 없고 계획 문서(docs/PRODUCT.md)가 초안 상태입니다.",
+            "Reason: No feature has started yet and docs/PRODUCT.md is still a draft.",
+        ))
+        out(i18n.t(
+            '다음: 만들고 싶은 기능을 AI에게 말로 설명하세요. 예) "할 일을 추가하는 기능을 만들고 싶어. 하네스 절차대로 진행해 줘"',
+            'Next: Describe the feature you want to build to your AI agent. Example: "Add a todo item feature following the harness workflow."',
+        ))
     else:
-        out(f"판정: {d['decision']}" + (f" ({d['kind']})" if d.get("kind") else ""))
-        out(f"이유: {d['reason']}")
+        out(f"{i18n.t('판정', 'Decision')}: {d['decision']}" + (f" ({d['kind']})" if d.get("kind") else ""))
+        out(f"{i18n.t('이유', 'Reason')}: {d['reason']}")
         if d.get("next"):
-            out(f"다음: {d['next']}")
+            out(f"{i18n.t('다음', 'Next')}: {d['next']}")
     return CODES[d["decision"]]
 
 

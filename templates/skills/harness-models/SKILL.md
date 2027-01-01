@@ -1,12 +1,13 @@
 ---
 name: harness-models
-description: 하네스의 에이전트별 모델 · effort · 한도 초과 때 대체 모델(fallback) · 구현자/검토자 세션 방식(config/agents.toml)을 사용자와 함께 확인하고 바꾼다. "모델 바꿔줘", "검토 모델 설정", "한도 걸리면 다른 모델로", "세션 이어서/새로", "/harness-models" 같은 요청에 쓴다.
+description: 하네스의 에이전트별 모델 · effort · 한도 초과 때 대체 모델(fallback) · 구현자/검토자 세션 방식(config/agents.toml)을 사용자와 함께 확인하고 바꾼다. "모델 바꿔줘", "검토 모델 설정", "한도 걸리면 다른 모델로", "세션 이어서/새로", "/harness-models", "switch model", "configure agent models", "set fallback model" 같은 요청에 쓴다.
 ---
 
 # /harness-models — 모델 · 세션 설정
 
 이 스킬은 묻고 안내만 한다. 읽기 · 검사 · 저장은 모두 하네스 명령 하나가 한다:
 `python adapters/tools/harness_models.py` (저장소 루트에서 실행). 이 스킬이 `config/agents.toml` 을 직접 편집하지 않는다.
+기본은 한국어로 답하되, 사용자가 영어로 요청하면 영어로 답한다 (Reply in English if the user writes in English).
 
 ## 1. 지금 설정 보여 주기
 

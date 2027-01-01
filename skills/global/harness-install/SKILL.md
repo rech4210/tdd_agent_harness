@@ -1,11 +1,12 @@
 ---
 name: harness-install
-description: 에이전트 하네스의 실행 환경(Python 3.12+, Git, 선택적 에이전트 CLI·WSL)을 점검하고, 상류 저장소·기존 소비 저장소·빈 폴더를 구분해 설치·업그레이드·환경 준비를 안내한다. "하네스 설치", "하네스 환경 점검", "하네스 업그레이드", "하네스 초기 세팅", "/harness-install" 같은 요청에 쓴다.
+description: 에이전트 하네스의 실행 환경(Python 3.12+, Git, 선택적 에이전트 CLI·WSL)을 점검하고, 상류 저장소·기존 소비 저장소·빈 폴더를 구분해 설치·업그레이드·환경 준비를 안내한다. "하네스 설치", "하네스 환경 점검", "하네스 업그레이드", "하네스 초기 세팅", "/harness-install", "install harness", "check harness environment", "upgrade harness" 같은 요청에 쓴다.
 ---
 
 # /harness-install — 하네스 환경 점검 · 설치 · 업그레이드 안내
 
 이 스킬은 환경 점검과 경로 분기, 안전한 실행 절차 안내를 담당한다. 실제 점검·설치·업그레이드 판정은 저장소 안의 공식 스크립트가 수행한다.
+기본은 한국어로 답하되, 사용자가 영어로 요청하면 영어로 답한다 (Reply in English if the user writes in English).
 
 ## 1. 환경 사전 점검 (읽기 전용)
 
@@ -50,7 +51,7 @@ description: 에이전트 하네스의 실행 환경(Python 3.12+, Git, 선택�
   ```
   (끝에서 빈 설정 자리 안내가 나오면 먼저 `python adapters/tools/harness_models.py slots` 로 미리보기를 보여 주고, 사용자 확인 후에만 `--config-slots yes` 또는 `python adapters/tools/harness_models.py slots --apply` 를 사용한다.)
 - **소유 경계 안내:**
-  - 하네스 소유(`harness/`, `adapters/`, `templates/` — 상류 3개 경로 기준 92개 파일, 소비 저장소의 `harness/UPSTREAM` 포함 시 93개): 상류 기준으로 추가·갱신되며, 직전 `harness/UPSTREAM` 에만 있던 상류 삭제 파일은 자동 정리된다.
+  - 하네스 소유(`harness/`, `adapters/`, `templates/` — 상류 3개 경로 기준 93개 파일, 소비 저장소의 `harness/UPSTREAM` 포함 시 94개): 상류 기준으로 추가·갱신되며, 직전 `harness/UPSTREAM` 에만 있던 상류 삭제 파일은 자동 정리된다.
   - 프로젝트 소유(`config/`, `src/`, `tests/`, `reports/`, 사용자가 작성·수정한 `docs/PRODUCT.md` 및 상류 문서 복사본): 덮어쓰지 않고 보존한다.
   - 업그레이드는 커밋하지 않는다. 변경 내용을 사용자가 확인한 뒤 커밋한다.
 

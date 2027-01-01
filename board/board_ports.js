@@ -1,6 +1,10 @@
 (function initBoardPorts(){
   const slot = document.getElementById('ports-slot');
   if (!slot) return;
+  const I18N = (typeof window !== 'undefined' && window.__BOARD_I18N__) || null;
+  const isEn = () => Boolean(I18N && I18N.isEn());
+  const T = (ko, en) => (isEn() ? en : ko);
+  const trRole = r => (I18N && I18N.trPortRole ? I18N.trPortRole(r) : String(r || ''));
 
   const STYLE_ID = 'ports-style';
   if (!document.getElementById(STYLE_ID)) {
@@ -47,13 +51,13 @@
   btn.className = 'ports-btn';
   btn.setAttribute('aria-haspopup', 'dialog');
   btn.setAttribute('aria-expanded', 'false');
-  btn.textContent = '포트';
+  btn.textContent = T('포트', 'Ports');
 
   const pop = document.createElement('div');
   pop.id = 'ports-pop';
   pop.className = 'ports-pop';
   pop.setAttribute('role', 'dialog');
-  pop.setAttribute('aria-label', '열린 포트 목록');
+  pop.setAttribute('aria-label', T('열린 포트 목록', 'Open ports list'));
   pop.hidden = true;
 
   slot.appendChild(btn);
@@ -63,12 +67,12 @@
   const scopeBadge = scope => scope === 'tailscale'
     ? '<span class="ports-badge ts">Tailscale</span>'
     : scope === 'lan'
-      ? '<span class="ports-badge lan">외부</span>'
-      : '<span class="ports-badge">로컬</span>';
+      ? '<span class="ports-badge lan">' + T('외부', 'LAN') + '</span>'
+      : '<span class="ports-badge">' + T('로컬', 'Local') + '</span>';
 
   function formatCopyText(item) {
-    const repoPart = item.repo ? (item.repo + (item.branch ? '/' + item.branch : '')) : '저장소 미확인';
-    return '포트 ' + item.port + ' (PID ' + item.pid + ' · ' + item.role + ' · ' + repoPart + ')';
+    const repoPart = item.repo ? (item.repo + (item.branch ? '/' + item.branch : '')) : T('저장소 미확인', 'unknown repo');
+    return T('포트 ', 'Port ') + item.port + ' (PID ' + item.pid + ' · ' + trRole(item.role) + ' · ' + repoPart + ')';
   }
 
   function positionPopover() {
@@ -87,42 +91,45 @@
   }
 
   let loading = false;
+  let lastData = null;
 
   function renderPorts(data) {
+    lastData = data;
     const ports = Array.isArray(data?.ports) ? data.ports : [];
     const disabled = Boolean(data?.disabled);
-    btn.textContent = disabled ? '포트' : ('포트 ' + ports.length);
+    btn.textContent = disabled ? T('포트', 'Ports') : (T('포트 ', 'Ports ') + ports.length);
+    pop.setAttribute('aria-label', T('열린 포트 목록', 'Open ports list'));
 
     let bodyHtml = '';
     if (disabled) {
-      bodyHtml = '<div class="ports-empty">포트 보기가 비활성화되어 있어요.</div>';
+      bodyHtml = '<div class="ports-empty">' + T('포트 보기가 비활성화되어 있어요.', 'Port viewer is disabled.') + '</div>';
     } else if (!ports.length) {
-      bodyHtml = '<div class="ports-empty">감지된 개발 포트가 없어요.</div>';
+      bodyHtml = '<div class="ports-empty">' + T('감지된 개발 포트가 없어요.', 'No listening dev ports detected.') + '</div>';
     } else {
       bodyHtml = ports.map((p, idx) => {
         const repoTxt = p.repo ? (p.repo + (p.branch ? ' (' + p.branch + ')' : '')) : (p.process || 'PID ' + p.pid);
-        const badges = (p.is_self ? '<span class="ports-badge self">현재 창</span>' : '')
-          + (p.protected ? '<span class="ports-badge prot">보호됨</span>' : '')
+        const badges = (p.is_self ? '<span class="ports-badge self">' + T('현재 창', 'This tab') + '</span>' : '')
+          + (p.protected ? '<span class="ports-badge prot">' + T('보호됨', 'Protected') + '</span>' : '')
           + scopeBadge(p.bind_scope);
         const openLink = p.url
-          ? '<a class="ports-act" href="' + esc(p.url) + '" target="_blank" rel="noopener noreferrer">열기 ↗</a>'
+          ? '<a class="ports-act" href="' + esc(p.url) + '" target="_blank" rel="noopener noreferrer">' + T('열기 ↗', 'Open ↗') + '</a>'
           : '';
         return '<div class="ports-row' + (p.protected ? ' is-prot' : '') + '">'
           + '<div class="ports-top"><span class="ports-num">:' + esc(p.port) + '</span>'
-          + '<span class="ports-role">' + esc(p.role) + '</span>' + badges + '</div>'
+          + '<span class="ports-role">' + esc(trRole(p.role)) + '</span>' + badges + '</div>'
           + '<div class="ports-sub"><span class="ports-repo" title="' + esc(repoTxt) + '">' + esc(repoTxt) + '</span>'
           + '<span class="ports-actions">' + openLink
-          + '<button type="button" class="ports-act" data-copy-idx="' + idx + '">복사</button></span></div></div>';
+          + '<button type="button" class="ports-act" data-copy-idx="' + idx + '">' + T('복사', 'Copy') + '</button></span></div></div>';
       }).join('');
     }
 
-    pop.innerHTML = '<div class="ports-hd"><strong>열린 포트 (' + ports.length + ')</strong>'
+    pop.innerHTML = '<div class="ports-hd"><strong>' + T('열린 포트', 'Open Ports') + ' (' + ports.length + ')</strong>'
       + '<span class="ports-hd-act">'
-      + '<button type="button" class="ports-ico-btn" data-ports-refresh="1">↻ 새로고침</button>'
-      + '<button type="button" class="ports-ico-btn" data-ports-close="1" aria-label="닫기">×</button>'
+      + '<button type="button" class="ports-ico-btn" data-ports-refresh="1">' + T('↻ 새로고침', '↻ Refresh') + '</button>'
+      + '<button type="button" class="ports-ico-btn" data-ports-close="1" aria-label="' + T('닫기', 'Close') + '">×</button>'
       + '</span></div>'
       + '<div class="ports-list">' + bodyHtml + '</div>'
-      + '<div class="ports-ft">읽기 전용 · 끄기·켜기는 AI에게 지시하거나 터미널 도구를 쓰세요</div>';
+      + '<div class="ports-ft">' + T('읽기 전용 · 끄기·켜기는 AI에게 지시하거나 터미널 도구를 쓰세요', 'Read-only · ask your AI or use terminal tools to start/stop') + '</div>';
 
     pop._items = ports;
   }
@@ -131,10 +138,10 @@
     if (loading) return;
     loading = true;
     if (!pop._items) {
-      pop.innerHTML = '<div class="ports-hd"><strong>열린 포트</strong>'
-        + '<span class="ports-hd-act"><button type="button" class="ports-ico-btn" data-ports-close="1" aria-label="닫기">×</button></span></div>'
-        + '<div class="ports-list"><div class="ports-empty">포트 목록 불러오는 중…</div></div>'
-        + '<div class="ports-ft">읽기 전용 · 끄기·켜기는 AI에게 지시하거나 터미널 도구를 쓰세요</div>';
+      pop.innerHTML = '<div class="ports-hd"><strong>' + T('열린 포트', 'Open Ports') + '</strong>'
+        + '<span class="ports-hd-act"><button type="button" class="ports-ico-btn" data-ports-close="1" aria-label="' + T('닫기', 'Close') + '">×</button></span></div>'
+        + '<div class="ports-list"><div class="ports-empty">' + T('포트 목록 불러오는 중…', 'Loading ports…') + '</div></div>'
+        + '<div class="ports-ft">' + T('읽기 전용 · 끄기·켜기는 AI에게 지시하거나 터미널 도구를 쓰세요', 'Read-only · ask your AI or use terminal tools to start/stop') + '</div>';
     }
     try {
       const res = await fetch('/ports.json', { cache: 'no-store' });
@@ -147,11 +154,11 @@
         }
       } else {
         const list = pop.querySelector('.ports-list');
-        if (list) list.innerHTML = '<div class="ports-empty">포트 목록을 읽지 못했어요.</div>';
+        if (list) list.innerHTML = '<div class="ports-empty">' + T('포트 목록을 읽지 못했어요.', 'Could not load ports.') + '</div>';
       }
     } catch (_err) {
       const list = pop.querySelector('.ports-list');
-      if (list) list.innerHTML = '<div class="ports-empty">포트 목록을 읽지 못했어요.</div>';
+      if (list) list.innerHTML = '<div class="ports-empty">' + T('포트 목록을 읽지 못했어요.', 'Could not load ports.') + '</div>';
     } finally {
       loading = false;
     }
@@ -197,7 +204,7 @@
       if (!item) return;
       const text = formatCopyText(item);
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(() => { copyBtn.textContent = '복사됨'; setTimeout(() => { copyBtn.textContent = '복사'; }, 1200); }).catch(() => {});
+        navigator.clipboard.writeText(text).then(() => { copyBtn.textContent = T('복사됨', 'Copied'); setTimeout(() => { copyBtn.textContent = T('복사', 'Copy'); }, 1200); }).catch(() => {});
       }
     }
   });
@@ -218,4 +225,11 @@
   }, true);
 
   addEventListener('resize', positionPopover, { passive: true });
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('board-lang-change', () => {
+      pop.setAttribute('aria-label', T('열린 포트 목록', 'Open ports list'));
+      if (lastData) renderPorts(lastData);
+      else btn.textContent = T('포트', 'Ports');
+    });
+  }
 })();

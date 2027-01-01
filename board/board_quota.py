@@ -37,7 +37,7 @@ _CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 _CLAUDE_BETA_HEADER = "oauth-2025-04-20"
 _CLAUDE_HTTP_TIMEOUT = 4.0
 _KEYCHAIN_TIMEOUT = 2.0
-_AGY_CLI_TIMEOUT = 8.0
+_AGY_CLI_TIMEOUT = 15.0
 
 _CLAUDE_MAX_FILES = 10
 _CLAUDE_TAIL_BYTES = 2 * 1024 * 1024
@@ -45,7 +45,8 @@ _AGY_MAX_FILES = 10
 _AGY_MAX_CONVERSATION_DIRS = 40
 _AGY_TAIL_BYTES = 2 * 1024 * 1024
 _CODEX_MAX_FILES = 5
-_CODEX_TAIL_BYTES = 1 * 1024 * 1024
+_CODEX_TAIL_BYTES = 4 * 1024 * 1024
+_CODEX_TAIL_EXPAND_BYTES = 16 * 1024 * 1024
 _FIND_MAX_DIRS = 200
 
 _WINDOW_5H = timedelta(hours=5)
@@ -1250,13 +1251,14 @@ def _fetch_codex(now_dt: datetime) -> tuple[dict[str, Any], bool]:
     matched_tokens_fallback: int | None = None
     recent_5h_tokens = 0
 
-    for mtime, fpath in files:
-        lines = _tail_read_lines(fpath, _CODEX_TAIL_BYTES)
+    def _scan_codex_tail(lines: list[str]) -> tuple[int | None, bool, int, Mapping[str, Any] | None, float, int | None]:
+        nonlocal matched_limits, matched_limits_ts, matched_tokens_fallback, recent_5h_tokens
         file_latest_tokens: int | None = None
         file_has_limits = False
+        added_tokens = 0
         for line in reversed(lines):
             text = line.strip()
-            if not text or not text.startswith("{"):
+            if not text or not text.startswith("{") or '"token_count"' not in text:
                 continue
             try:
                 record = json.loads(text)
@@ -1277,9 +1279,9 @@ def _fetch_codex(now_dt: datetime) -> tuple[dict[str, Any], bool]:
                         file_latest_tokens = tok_count
                         if ev_dt is not None:
                             if ev_dt >= cutoff:
-                                recent_5h_tokens += tok_count
+                                added_tokens += tok_count
                         elif mtime >= cutoff_ts:
-                            recent_5h_tokens += tok_count
+                            added_tokens += tok_count
 
             if not file_has_limits:
                 rl = payload.get("rate_limits")
@@ -1294,6 +1296,20 @@ def _fetch_codex(now_dt: datetime) -> tuple[dict[str, Any], bool]:
                                 matched_tokens_fallback = file_latest_tokens
             if file_has_limits and file_latest_tokens is not None:
                 break
+        return file_latest_tokens, file_has_limits, added_tokens, matched_limits, matched_limits_ts, matched_tokens_fallback
+
+    for mtime, fpath in files:
+        lines = _tail_read_lines(fpath, _CODEX_TAIL_BYTES)
+        file_latest_tokens, file_has_limits, added_tokens, matched_limits, matched_limits_ts, matched_tokens_fallback = _scan_codex_tail(lines)
+        if not file_has_limits and file_latest_tokens is None:
+            try:
+                fsize = fpath.stat().st_size
+            except OSError:
+                fsize = 0
+            if fsize > _CODEX_TAIL_BYTES:
+                lines = _tail_read_lines(fpath, _CODEX_TAIL_EXPAND_BYTES)
+                file_latest_tokens, file_has_limits, added_tokens, matched_limits, matched_limits_ts, matched_tokens_fallback = _scan_codex_tail(lines)
+        recent_5h_tokens += added_tokens
 
     local_tokens: int | None = recent_5h_tokens if recent_5h_tokens > 0 else matched_tokens_fallback
 

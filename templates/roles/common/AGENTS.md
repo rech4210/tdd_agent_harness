@@ -27,6 +27,7 @@
 ### 사용자와 말하기
 
 - 짧고 쉬운 말로 한다. 일감은 번호가 아니라 이름으로 부른다. 물을 것은 모아서 한 번에 묻는다.
+- **언어 (Language)**: 기본은 한국어로 답한다. 사용자가 영어로 말하면 영어로 답한다(Reply in English when the user writes in English; keep commands, file paths, and config keys unchanged).
 - 쉽게 바꿀 수 있는 것은 단순한 쪽으로 정하고 한 줄로 알린다. 사용자가 겪는 결과가 달라지는 것은 선택마다 생길 일을 적어 묻고, 기다리는 동안 나머지를 한다.
 - 답은 `reports/decisions.md` 의 `D-##` 와 명세에 적는다.
 

@@ -31,6 +31,7 @@ ROOT = HARNESS_DIR.parent
 if str(HARNESS_DIR) not in sys.path:
     sys.path.insert(0, str(HARNESS_DIR))
 import textio  # noqa: E402
+import i18n  # noqa: E402
 from adapter_loader import load_adapter  # noqa: E402
 from events import log_event, read_events  # noqa: E402
 
@@ -38,6 +39,7 @@ REQUIRED = ("G1", "G2", "G4", "G5", "G7")  # 가져오기 규칙 · 단위 · �
 QUICK = ("G1", "G7")  # 몇 초면 끝나므로 검토를 부르기 전에 먼저 본다
 SHOWN = ("G3",)  # 커버리지: 막지 않고 보여 준다
 WHEN = {"merge": "합치기 전", "use": "실제로 쓰기 전", "someday": "여유 있을 때"}
+WHEN_EN = {"merge": "before merge", "use": "before use", "someday": "someday"}
 # 작은 일: 이 안에 들고 아래 말이 바뀐 줄에 없으면 검토 없이 전체 시험만으로 끝낸다.
 # 지난 일감 103건에 대 보니 4건이 들었고, 검토 기록이 있는 3건은 모두 지적이 없었다 (WO-H329).
 SMALL_FILES, SMALL_LINES = 2, 150
@@ -54,7 +56,8 @@ def git(*args: str, check: bool = True) -> str:
     p = subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=ROOT, stdin=subprocess.DEVNULL,
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
     if check and p.returncode != 0:
-        raise Stop(f"git {args[0]} 실패: {p.stderr.strip()[-200:]}")
+        detail = p.stderr.strip()[-200:]
+        raise Stop(i18n.t(f"git {args[0]} 실패: {detail}", f"git {args[0]} failed: {detail}"))
     return p.stdout.strip("\n") if p.returncode == 0 else ""  # 앞 빈칸은 status 의 뜻이 있는 글자다
 
 
@@ -62,13 +65,16 @@ def load_toml(rel: str) -> dict:
     try:
         return tomllib.loads((ROOT / rel).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
-        raise Stop(f"{rel} 를 읽을 수 없다: {e}") from e
+        raise Stop(i18n.t(f"{rel} 를 읽을 수 없다: {e}", f"Cannot read {rel}: {e}")) from e
 
 
 def wo_of(slice_id: str) -> str:
     row = load_toml("config/slices.toml").get("slice", {}).get(slice_id)
     if not isinstance(row, dict):
-        raise Stop(f"config/slices.toml 에 [slice.{slice_id}] 가 없다")
+        raise Stop(i18n.t(
+            f"config/slices.toml 에 [slice.{slice_id}] 가 없다",
+            f"[slice.{slice_id}] is missing in config/slices.toml",
+        ))
     return str(row.get("wo") or slice_id)
 
 
@@ -128,7 +134,9 @@ def add_later(wo: str, text: str, when: str, repro: str = "") -> dict:
 
 
 def later_line(e: dict) -> str:
-    return f"{e['id']} [{WHEN.get(e.get('when'), '?')}] {e.get('text')} (`{e.get('wo')}`)"
+    key = e.get("when")
+    lbl = i18n.t(WHEN.get(key, "?"), WHEN_EN.get(key, "?"))
+    return f"{e['id']} [{lbl}] {e.get('text')} (`{e.get('wo')}`)"
 
 
 def cmd_later(args: argparse.Namespace) -> int:
@@ -137,19 +145,25 @@ def cmd_later(args: argparse.Namespace) -> int:
         for e in open_later(events):
             print("- " + later_line(e))
             if e.get("repro"):
-                print(f"  재현: {e['repro']}")
+                print(f"  {i18n.t('재현', 'Repro')}: {e['repro']}")
         return 0
     if args.what == "add":
         if not (args.wo and args.text and args.when):
-            raise Stop("later add 에는 --wo · --text · --when 이 필요하다")
-        print("남김: " + later_line(add_later(args.wo, args.text, args.when, args.repro)))
+            raise Stop(i18n.t(
+                "later add 에는 --wo · --text · --when 이 필요하다",
+                "later add requires --wo, --text, and --when",
+            ))
+        print(f"{i18n.t('남김', 'Added')}: " + later_line(add_later(args.wo, args.text, args.when, args.repro)))
         return 0
     if args.id not in {e["id"] for e in open_later(events)}:
-        raise Stop(f"열려 있는 항목이 아니다: {args.id}")
+        raise Stop(i18n.t(f"열려 있는 항목이 아니다: {args.id}", f"Not an open item: {args.id}"))
     if not args.how:
-        raise Stop("later done 에는 --how 가 필요하다: 고친 재현 시험 이름, 또는 고치지 않기로 한 까닭")
+        raise Stop(i18n.t(
+            "later done 에는 --how 가 필요하다: 고친 재현 시험 이름, 또는 고치지 않기로 한 까닭",
+            "later done requires --how: regression test name or reason not to fix",
+        ))
     log_event("later_done", id=args.id, how=args.how)
-    print(f"닫음: {args.id}")
+    print(f"{i18n.t('닫음', 'Closed')}: {args.id}")
     return 0
 
 
@@ -162,14 +176,18 @@ def dirty() -> list[str]:
 def require_clean() -> None:
     d = dirty()
     if d:
-        raise Stop("커밋하지 않은 변경이 있다: " + ", ".join(d[:5]))
+        joined = ", ".join(d[:5])
+        raise Stop(i18n.t(f"커밋하지 않은 변경이 있다: {joined}", f"Uncommitted changes found: {joined}"))
 
 
 def put_tag(tag: str, text: str) -> str:
     """지금 커밋에 태그를 붙인다. 기록하기 전에 끊겨 태그만 남은 경우 같은 커밋이면 이어 간다."""
     head, there = git("rev-parse", "HEAD"), git("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}", check=False)
     if there and there != head:
-        raise Stop(f"태그 {tag} 가 다른 커밋 {there[:9]} 에 이미 있다. 태그는 옮기지 않는다")
+        raise Stop(i18n.t(
+            f"태그 {tag} 가 다른 커밋 {there[:9]} 에 이미 있다. 태그는 옮기지 않는다",
+            f"Tag {tag} already points to {there[:9]}. Tags are not moved",
+        ))
     if not there:
         git("tag", "-a", tag, "-m", text)
     return head
@@ -208,25 +226,29 @@ def is_test(path: str) -> bool:
 def why_not_small(slice_id: str, a: str, b: str) -> str:
     """검토를 건너뛸 수 없는 까닭. 빈 글이면 작은 일이다. 모르겠으면 검토받는다."""
     if load_toml("config/slices.toml").get("slice", {}).get(slice_id, {}).get("risk") == "high":
-        return "위험도가 high 다"
+        return i18n.t("위험도가 high 다", "risk is high")
     files = product_changed(a, b)
     src = [f for f in files if not is_test(f)]
     if not src:
-        return "바뀐 제품 코드가 없다"
+        return i18n.t("바뀐 제품 코드가 없다", "no product source files changed")
     if len(src) == len(files):
-        return "시험이 함께 바뀌지 않았다"
+        return i18n.t("시험이 함께 바뀌지 않았다", "no tests changed alongside source")
     if len(src) > SMALL_FILES:
-        return f"제품 파일이 {len(src)}개 바뀌었다"
+        return i18n.t(f"제품 파일이 {len(src)}개 바뀌었다", f"{len(src)} source files changed")
     lines = changed_lines(a, b)
     if any(f not in lines for f in src):
-        return "읽을 수 없는 파일이 바뀌었다"
+        return i18n.t("읽을 수 없는 파일이 바뀌었다", "unreadable/binary file changed")
     body = [ln for f in src for side in lines[f] for ln in side]
     if len(body) > SMALL_LINES:
-        return f"제품 코드가 {len(body)}줄 바뀌었다"
+        return i18n.t(f"제품 코드가 {len(body)}줄 바뀌었다", f"{len(body)} source lines changed")
     hit = next((m.group(0) for ln in body if (m := RISKY.search(ln))), "")
     if hit:
-        return f"되돌리기 어려운 일일 수 있다 (바뀐 줄에 {hit.strip()})"
-    return "시험이 약해졌다" if weakened(a, b) else ""
+        tok = hit.strip()
+        return i18n.t(
+            f"되돌리기 어려운 일일 수 있다 (바뀐 줄에 {tok})",
+            f"potentially irreversible change (matched '{tok}')",
+        )
+    return i18n.t("시험이 약해졌다", "tests appear weakened") if weakened(a, b) else ""
 
 
 def weakened(a: str, b: str) -> list[str]:
@@ -260,7 +282,11 @@ def weakened(a: str, b: str) -> list[str]:
 def show_weakened(a: str, b: str) -> list[str]:
     found = weakened(a, b)
     if found:
-        print("시험이나 검사가 약해진 자리다. 까닭과 함께 사용자에게 그대로 알린다:\n" + "\n".join("- " + w for w in found))
+        head = i18n.t(
+            "시험이나 검사가 약해진 자리다. 까닭과 함께 사용자에게 그대로 알린다:",
+            "Tests or checks appear weakened. Report these with reasons to the user:",
+        )
+        print(head + "\n" + "\n".join("- " + w for w in found))
     return found
 
 
@@ -268,7 +294,10 @@ def started(args: argparse.Namespace) -> tuple[str, dict[str, dict]]:
     wo = wo_of(args.slice)
     st = steps(read_events(), wo)
     if not st:
-        raise Stop(f"시작하지 않은 일감이다: python harness/flow.py start --slice {args.slice}")
+        raise Stop(i18n.t(
+            f"시작하지 않은 일감이다: python harness/flow.py start --slice {args.slice}",
+            f"Slice has not started yet: python harness/flow.py start --slice {args.slice}",
+        ))
     return wo, st
 
 
@@ -276,18 +305,24 @@ def cmd_start(args: argparse.Namespace) -> int:
     wo = wo_of(args.slice)
     events = read_events()
     if uses_flow(events, wo):
-        raise Stop(f"{wo} 는 이미 시작했다")
+        raise Stop(i18n.t(f"{wo} 는 이미 시작했다", f"{wo} has already started"))
     if gated(events, wo):
-        raise Stop(f"{wo} 는 옛 절차로 시험을 잠근 일감이라 새 흐름으로 시작할 수 없다")
+        raise Stop(i18n.t(
+            f"{wo} 는 옛 절차로 시험을 잠근 일감이라 새 흐름으로 시작할 수 없다",
+            f"{wo} has locked tests from the legacy flow and cannot start in build_first",
+        ))
     require_clean()
     tag = tag_name("base", wo)
     sha = put_tag(tag, f"{wo} 시작")
     log_event("base_tag", wo=wo, tag=tag, sha=sha)
     log_event("flow", step="start", wo=wo, slice=args.slice, sha=sha)
-    print(f"시작: {wo} ({sha[:9]})\n명세대로 바로 구현하고 핵심 동작과 가장 위험한 실패 경로를 시험으로 쓴다. 커밋한 뒤 다음 할 일: python harness/step.py --slice {args.slice}")
+    print(i18n.t(
+        f"시작: {wo} ({sha[:9]})\n명세대로 바로 구현하고 핵심 동작과 가장 위험한 실패 경로를 시험으로 쓴다. 커밋한 뒤 다음 할 일: python harness/step.py --slice {args.slice}",
+        f"Started: {wo} ({sha[:9]})\nImplement per spec with tests for core behavior and key failure paths. After committing, run: python harness/step.py --slice {args.slice}",
+    ))
     left = [e for e in open_later(events) if e.get("when") != "someday"]
     if left:
-        print("먼저 볼 만한 남은 문제:\n" + "\n".join("- " + later_line(e) for e in left[:5]))
+        print(i18n.t("먼저 볼 만한 남은 문제:", "Open items worth checking first:") + "\n" + "\n".join("- " + later_line(e) for e in left[:5]))
     return 0
 
 
@@ -316,15 +351,23 @@ def cmd_review(args: argparse.Namespace) -> int:
     wo, st = started(args)
     require_clean()
     if "review" in st and not args.again:
-        raise Stop("검토는 일감마다 한 번이다. 고친 것은 재현 시험으로 확인하고, 남은 것은 flow.py later 로 남긴다. "
-                   "사용자가 한 번 더 보자고 했을 때만 --again \"<까닭>\"")
+        raise Stop(i18n.t(
+            "검토는 일감마다 한 번이다. 고친 것은 재현 시험으로 확인하고, 남은 것은 flow.py later 로 남긴다. "
+            "사용자가 한 번 더 보자고 했을 때만 --again \"<까닭>\"",
+            "Review runs once per slice. Verify fixes with regression tests and track remaining issues with flow.py later. "
+            "Use --again \"<reason>\" only when the user asks for another review.",
+        ))
     base, head = st["start"]["sha"], git("rev-parse", "HEAD")
     files = product_changed(base, head)
     if not files:
-        raise Stop("시작한 뒤 바뀐 제품 코드나 시험이 없다")
+        raise Stop(i18n.t("시작한 뒤 바뀐 제품 코드나 시험이 없다", "No source or test files changed since start"))
     quick = [g for g, ok in run_checks(wo, st, QUICK).items() if ok is not True]
     if quick:
-        raise Stop(f"빠른 검사 {', '.join(quick)} 를 먼저 고친다 (위 출력과 reports/gate_report.json)")
+        qlist = ", ".join(quick)
+        raise Stop(i18n.t(
+            f"빠른 검사 {qlist} 를 먼저 고친다 (위 출력과 reports/gate_report.json)",
+            f"Fix quick gate(s) first: {qlist} (see output above and reports/gate_report.json)",
+        ))
     n = 1 + sum(1 for e in read_events() if e.get("kind") == "review_run" and e.get("wo") == wo and e.get("scope") == "impl")
     work = Path.home() / ".agent-harness" / "review" / ROOT.name
     work.mkdir(parents=True, exist_ok=True)
@@ -343,7 +386,10 @@ def cmd_review(args: argparse.Namespace) -> int:
     rc = subprocess.run(cmd, cwd=ROOT, stdin=subprocess.DEVNULL).returncode
     status_file = Path(str(out) + ".status.json")
     if rc != 0 or not status_file.is_file():
-        raise Stop(f"검토를 끝내지 못했다 (종료 {rc}). 횟수에 세지 않는다. 결과: {out}")
+        raise Stop(i18n.t(
+            f"검토를 끝내지 못했다 (종료 {rc}). 횟수에 세지 않는다. 결과: {out}",
+            f"Review did not complete (exit {rc}). Not counted. Output: {out}",
+        ))
     status, text = json.loads(status_file.read_text(encoding="utf-8")), out.read_text(encoding="utf-8")
     kept = ROOT / "reports" / "review" / f"{wo}-impl-r{n}.md"
     kept.parent.mkdir(parents=True, exist_ok=True)
@@ -354,15 +400,24 @@ def cmd_review(args: argparse.Namespace) -> int:
               new_defects=found, reviewer_session=status.get("session_id"), review_seconds=status.get("seconds"),
               review_finished_at=status.get("finished_at"), head=head, tests_run="yes")
     log_event("flow", step="review", wo=wo, sha=head, verdict=status["verdict"], findings=found, agent=args.agent, again=args.again or None)
-    print(f"검토 {status['verdict']} · 지적 {found}건 · {kept.relative_to(ROOT).as_posix()}")
+    rel_kept = kept.relative_to(ROOT).as_posix()
+    print(i18n.t(
+        f"검토 {status['verdict']} · 지적 {found}건 · {rel_kept}",
+        f"Review {status['verdict']} · {found} finding(s) · {rel_kept}",
+    ))
     if found:
         for when, body in todo:  # 지적마다 목록에 올려 하나도 조용히 사라지지 않게 한다
             print("- " + later_line(add_later(wo, body, when, f"reports/review/{kept.name}")))
-        print("지적마다 재현해 보고, 맞으면 고치며 재현 시험을 더한다. 고쳤거나 틀린 지적이면 닫는다: "
-              "python harness/flow.py later done <번호> --how \"<재현 시험 이름이나 틀린 까닭>\"\n"
-              f"닫지 않은 것은 남은 문제로 이어진다. 그다음: python harness/flow.py verify --slice {args.slice}")
+        print(i18n.t(
+            "지적마다 재현해 보고, 맞으면 고치며 재현 시험을 더한다. 고쳤거나 틀린 지적이면 닫는다: "
+            "python harness/flow.py later done <번호> --how \"<재현 시험 이름이나 틀린 까닭>\"\n"
+            f"닫지 않은 것은 남은 문제로 이어진다. 그다음: python harness/flow.py verify --slice {args.slice}",
+            "Reproduce each finding, fix valid ones with a regression test, and close fixed or invalid items with: "
+            "python harness/flow.py later done <ID> --how \"<test name or reason>\"\n"
+            f"Unclosed items remain tracked. Next: python harness/flow.py verify --slice {args.slice}",
+        ))
         return 10
-    print(f"다음: python harness/flow.py verify --slice {args.slice}")
+    print(f"{i18n.t('다음', 'Next')}: python harness/flow.py verify --slice {args.slice}")
     return 0
 
 
@@ -378,7 +433,7 @@ def run_checks(wo: str, st: dict[str, dict], wanted: tuple[str, ...]) -> dict[st
                          "--only", ",".join(chosen), "--keep-going"], cwd=ROOT, stdin=subprocess.DEVNULL).returncode
     runs = [e for e in read_events()[before:] if e.get("kind") == "gate_run" and e.get("wo") == wo and head.startswith(str(e.get("head") or "?"))]
     if rc not in (0, 1) or not runs:
-        raise Stop(f"검사를 끝내지 못했다 (종료 {rc})")
+        raise Stop(i18n.t(f"검사를 끝내지 못했다 (종료 {rc})", f"Gate checks did not finish (exit {rc})"))
     return runs[-1].get("gates") or {}
 
 
@@ -399,29 +454,43 @@ def cmd_verify(args: argparse.Namespace) -> int:
     ids = {str(g.get("id")) for g in load_toml("config/gates.toml").get("gate", [])}
     need, show = [g for g in REQUIRED if g in ids], [g for g in SHOWN if g in ids]
     if "G2" not in need:
-        raise Stop("config/gates.toml 에 단위 시험(G2)이 없다")
+        raise Stop(i18n.t("config/gates.toml 에 단위 시험(G2)이 없다", "Unit test gate (G2) is missing in config/gates.toml"))
     head = git("rev-parse", "HEAD")
     old = st.get("verify") or {}
     if old.get("passed") is True and contains(old["sha"], head) and not product_changed(old["sha"], head):
-        print(f"{old['sha'][:9]} 에서 이미 통과했고 그 뒤 코드와 시험이 그대로다. 다시 돌리지 않는다. 다음: python harness/flow.py close --slice {args.slice}")
+        print(i18n.t(
+            f"{old['sha'][:9]} 에서 이미 통과했고 그 뒤 코드와 시험이 그대로다. 다시 돌리지 않는다. 다음: python harness/flow.py close --slice {args.slice}",
+            f"Already passed at {old['sha'][:9]} with unchanged code/tests; skipping re-run. Next: python harness/flow.py close --slice {args.slice}",
+        ))
         return 0
     skip = untouched(st, need, head)
     if skip:
-        print(f"이번 변경과 상관없어 돌리지 않는다: {', '.join(skip)} (config/gates.toml 의 when)")
+        slist = ", ".join(skip)
+        print(i18n.t(
+            f"이번 변경과 상관없어 돌리지 않는다: {slist} (config/gates.toml 의 when)",
+            f"Skipping unrelated gate(s): {slist} (per when in config/gates.toml)",
+        ))
         need = [g for g in need if g not in skip]
     gates = run_checks(wo, st, (*need, *show))
     bad = [g for g in need if gates.get(g) is not True]
     log_event("flow", step="verify", wo=wo, sha=head, passed=not bad, gates=gates, skipped=skip or None)
     for g in show:
         if gates.get(g) is not True:
-            print(f"참고: {g}(커버리지)가 기준에 못 미친다. 막지 않는다")
+            print(i18n.t(
+                f"참고: {g}(커버리지)가 기준에 못 미친다. 막지 않는다",
+                f"Advisory: {g} (coverage) is below target; not blocking",
+            ))
     soft = show_weakened(st["start"]["sha"], head)
     if soft:
         log_event("weakened", wo=wo, sha=head, items=soft)
     if bad:
-        print("아직: " + ", ".join(bad) + " 가 통과하지 못했다")
+        blist = ", ".join(bad)
+        print(i18n.t(f"아직: {blist} 가 통과하지 못했다", f"Not yet: {blist} did not pass"))
         return 1
-    print(f"통과. 다음: python harness/flow.py close --slice {args.slice}")
+    print(i18n.t(
+        f"통과. 다음: python harness/flow.py close --slice {args.slice}",
+        f"Passed. Next: python harness/flow.py close --slice {args.slice}",
+    ))
     return 0
 
 
@@ -429,21 +498,36 @@ def blockers(wo: str, st: dict[str, dict], events: list[dict], slice_id: str) ->
     out = []
     head = git("rev-parse", "HEAD")
     if dirty():
-        out.append("커밋하지 않은 변경이 있다")
+        out.append(i18n.t("커밋하지 않은 변경이 있다", "Uncommitted changes exist"))
     review, verify = st.get("review"), st.get("verify")
     if review is None:
         big = why_not_small(slice_id, st["start"]["sha"], head)
         if big:
-            out.append(f"돌려 보는 검토를 아직 받지 않았다 (작은 일로 건너뛸 수 없다: {big})")
+            out.append(i18n.t(
+                f"돌려 보는 검토를 아직 받지 않았다 (작은 일로 건너뛸 수 없다: {big})",
+                f"Isolated review has not been run yet (cannot skip as small: {big})",
+            ))
     elif not contains(review["sha"], head):
-        out.append(f"검토받은 커밋 {review['sha'][:9]} 이 지금 가지에 없다. 작업 폴더를 확인한다")
+        out.append(i18n.t(
+            f"검토받은 커밋 {review['sha'][:9]} 이 지금 가지에 없다. 작업 폴더를 확인한다",
+            f"Reviewed commit {review['sha'][:9]} is not in the current branch. Check your workspace",
+        ))
     if verify is None or verify.get("passed") is not True:
-        out.append("전체 시험을 아직 통과하지 않았다")
+        out.append(i18n.t("전체 시험을 아직 통과하지 않았다", "Full verify has not passed yet"))
     elif not contains(verify["sha"], head):
-        out.append(f"전체 시험을 통과한 커밋 {verify['sha'][:9]} 이 지금 가지에 없다")
+        out.append(i18n.t(
+            f"전체 시험을 통과한 커밋 {verify['sha'][:9]} 이 지금 가지에 없다",
+            f"Verified commit {verify['sha'][:9]} is not in the current branch",
+        ))
     elif product_changed(verify["sha"], head):
-        out.append("전체 시험을 통과한 뒤 코드나 시험이 바뀌었다")
-    out += [f"합치기 전에 고칠 문제가 남았다: {later_line(e)}" for e in open_later(events) if e.get("wo") == wo and e.get("when") == "merge"]
+        out.append(i18n.t("전체 시험을 통과한 뒤 코드나 시험이 바뀌었다", "Code or tests changed after full verify passed"))
+    out += [
+        i18n.t(
+            f"합치기 전에 고칠 문제가 남았다: {later_line(e)}",
+            f"Open item must be resolved before merge: {later_line(e)}",
+        )
+        for e in open_later(events) if e.get("wo") == wo and e.get("when") == "merge"
+    ]
     return out
 
 
@@ -451,34 +535,42 @@ def stage(slice_id: str, wo: str, st: dict[str, dict], events: list[dict]) -> tu
     """(단계, 다음 할 일, 명령, 막는 것)."""
     run = "python harness/flow.py {} --slice " + slice_id
     if not st:
-        return "new", "명세와 일감 등록을 커밋하고 바로 시작한다", [run.format("start")], []
+        return "new", i18n.t("명세와 일감 등록을 커밋하고 바로 시작한다", "Commit spec and slice registration, then start"), [run.format("start")], []
     if "close" in st:
-        return "closed", "끝났다", [], []
+        return "closed", i18n.t("끝났다", "Closed"), [], []
     if "review" not in st and why_not_small(slice_id, st["start"]["sha"], git("rev-parse", "HEAD")):
-        return "build", "구현과 핵심 시험을 커밋하고 검토를 한 번 받는다", [run.format("review")], []
+        return "build", i18n.t("구현과 핵심 시험을 커밋하고 검토를 한 번 받는다", "Commit implementation and key tests, then run review once"), [run.format("review")], []
     why = blockers(wo, st, events, slice_id)
     if why:
-        return "fix", ("검토가 짚은 것을 고치거나 남기고 전체 시험을 돌린다" if "review" in st else "작은 일이라 검토 없이 전체 시험만 돌린다"), [run.format("verify")], why
-    return "ready", "종료한다", [run.format("close")], []
+        msg = (
+            i18n.t("검토가 짚은 것을 고치거나 남기고 전체 시험을 돌린다", "Address or track review findings, then run full verify")
+            if "review" in st
+            else i18n.t("작은 일이라 검토 없이 전체 시험만 돌린다", "Small change: run full verify without review")
+        )
+        return "fix", msg, [run.format("verify")], why
+    return "ready", i18n.t("종료한다", "Ready to close"), [run.format("close")], []
 
 
 def cmd_close(args: argparse.Namespace) -> int:
     wo, st = started(args)
     if "close" in st:
-        raise Stop(f"{wo} 는 이미 끝났다")
+        raise Stop(i18n.t(f"{wo} 는 이미 끝났다", f"{wo} is already closed"))
     events = read_events()
     why = blockers(wo, st, events, args.slice)
     if why:
-        print("아직 끝낼 수 없다:\n" + "\n".join("- " + w for w in why))
+        print(i18n.t("아직 끝낼 수 없다:", "Cannot close yet:") + "\n" + "\n".join("- " + w for w in why))
         return 1
     tag = tag_name("closed", wo)
     head = put_tag(tag, f"{wo} 종료")
     log_event("flow", step="close", wo=wo, sha=head, tag=tag, small="review" not in st or None)
     show_weakened(st["start"]["sha"], head)
-    print(f"종료: {tag} ({head[:9]}). 합치기는 프로젝트의 승인 규칙대로 한다")
+    print(i18n.t(
+        f"종료: {tag} ({head[:9]}). 합치기는 프로젝트의 승인 규칙대로 한다",
+        f"Closed: {tag} ({head[:9]}). Merge according to your project approval rules",
+    ))
     left = [e for e in open_later(events) if e.get("wo") == wo]
     if left:
-        print("남긴 문제:\n" + "\n".join("- " + later_line(e) for e in left))
+        print(i18n.t("남긴 문제:", "Remaining open items:") + "\n" + "\n".join("- " + later_line(e) for e in left))
     return 0
 
 
@@ -491,39 +583,49 @@ def step_view(slice_id: str, wo: str, events: list[dict], as_json: bool, check: 
                           "evidence": {"wo": wo, "flow": True, "base_tag": tag_name("base", wo), "closed_tag": tag_name("closed", wo)}},
                          ensure_ascii=False, indent=2))
     else:
-        print(f"단계: {name}\n다음: {nxt}" + "".join(f"\n  $ {c}" for c in cmds) + "".join(f"\n- {w}" for w in why))
+        print(f"{i18n.t('단계', 'Stage')}: {name}\n{i18n.t('다음', 'Next')}: {nxt}" + "".join(f"\n  $ {c}" for c in cmds) + "".join(f"\n- {w}" for w in why))
     return 1 if check == "close" and name not in ("ready", "closed") else 0
 
 
 def main(argv: list[str] | None = None) -> int:
     textio.configure_stdio()
-    ap = argparse.ArgumentParser(description="먼저 만들고 한 번 돌려 보는 흐름")
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    i18n.set_lang(i18n.parse_lang_early(raw_argv))
+    ap = argparse.ArgumentParser(description=i18n.t("먼저 만들고 한 번 돌려 보는 흐름", "Build-first workflow"))
+    i18n.add_lang_arg(ap)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name, fn, text in (("start", cmd_start, "바로 시작한다"), ("review", cmd_review, "돌려 보는 검토 1회"),
-                           ("verify", cmd_verify, "전체 시험"), ("close", cmd_close, "종료")):
+    for name, fn, text in (
+        ("start", cmd_start, i18n.t("바로 시작한다", "Start a slice")),
+        ("review", cmd_review, i18n.t("돌려 보는 검토 1회", "Run an isolated review")),
+        ("verify", cmd_verify, i18n.t("전체 시험", "Run full verification")),
+        ("close", cmd_close, i18n.t("종료", "Close a slice")),
+    ):
         p = sub.add_parser(name, help=text)
         p.add_argument("--slice", required=True)
+        p.add_argument("--lang", choices=["ko", "en"], default=argparse.SUPPRESS, help=i18n.t("출력 언어 (ko|en)", "Output language (ko|en)"))
         p.set_defaults(fn=fn)
         if name == "review":
             p.add_argument("--agent", default="codex", choices=["codex", "claude", "agy"])
             p.add_argument("--model", default="")
-            p.add_argument("--note", default="", help="검토자가 알아야 할 것 한두 줄 (시험 실행 파일 경로 등)")
-            p.add_argument("--again", default="", help="사용자가 한 번 더 보자고 한 까닭")
+            p.add_argument("--note", default="", help=i18n.t("검토자가 알아야 할 것 한두 줄 (시험 실행 파일 경로 등)", "1-2 lines of reviewer context (e.g. test file path)"))
+            p.add_argument("--again", default="", help=i18n.t("사용자가 한 번 더 보자고 한 까닭", "Reason for requesting another review round"))
             p.add_argument("--cap-seconds", type=int, default=1200)
-    p = sub.add_parser("later", help="나중에 고칠 것")
+    p = sub.add_parser("later", help=i18n.t("나중에 고칠 것", "Track deferred issues"))
     p.add_argument("what", choices=["add", "list", "done"])
     p.add_argument("id", nargs="?", default="")
     p.add_argument("--wo", default="")
-    p.add_argument("--text", default="", help="사용자에게 어떤 일이 생기는지 한 문장")
-    p.add_argument("--repro", default="", help="재현 순서")
-    p.add_argument("--when", choices=list(WHEN), default=None, help="merge 합치기 전 · use 실제로 쓰기 전 · someday 여유 있을 때")
-    p.add_argument("--how", default="", help="닫는 근거")
+    p.add_argument("--text", default="", help=i18n.t("사용자에게 어떤 일이 생기는지 한 문장", "One-sentence user-facing impact"))
+    p.add_argument("--repro", default="", help=i18n.t("재현 순서", "Reproduction steps"))
+    p.add_argument("--when", choices=list(WHEN), default=None, help=i18n.t("merge 합치기 전 · use 실제로 쓰기 전 · someday 여유 있을 때", "merge: before merge · use: before real use · someday: later"))
+    p.add_argument("--how", default="", help=i18n.t("닫는 근거", "Evidence/reason for closing"))
+    p.add_argument("--lang", choices=["ko", "en"], default=argparse.SUPPRESS, help=i18n.t("출력 언어 (ko|en)", "Output language (ko|en)"))
     p.set_defaults(fn=cmd_later)
-    args = ap.parse_args(argv)
+    args = ap.parse_args(raw_argv)
+    i18n.set_lang(getattr(args, "lang", None))
     try:
         return args.fn(args)
     except Stop as e:
-        print(f"멈춤: {e}", file=sys.stderr)
+        print(f"{i18n.t('멈춤', 'Stopped')}: {e}", file=sys.stderr)
         return 2
 
 

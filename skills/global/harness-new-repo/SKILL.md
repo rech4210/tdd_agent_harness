@@ -1,11 +1,12 @@
 ---
 name: harness-new-repo
-description: 상류 에이전트 하네스 저장소를 기준으로 새 소비 저장소를 생성하고, 선택적으로 기획서 연결·모델 설정·환경 점검을 안내한다. "새 소비 저장소 만들어줘", "하네스 프로젝트 생성", "하네스 새 저장소", "/harness-new-repo" 같은 요청에 쓴다.
+description: 상류 에이전트 하네스 저장소를 기준으로 새 소비 저장소를 생성하고, 선택적으로 기획서 연결·모델 설정·환경 점검을 안내한다. "새 소비 저장소 만들어줘", "하네스 프로젝트 생성", "하네스 새 저장소", "/harness-new-repo", "create harness repo", "new consumer repo", "scaffold harness project" 같은 요청에 쓴다.
 ---
 
 # /harness-new-repo — 새 하네스 소비 저장소 생성
 
 이 스킬은 새 소비 저장소를 만들기 위한 입력 수집, 사전 점검, 안전한 생성 실행, 생성 후 선택 절차를 안내한다. 실제 생성은 상류 저장소의 `harness/new_project.py` 가 수행한다.
+기본은 한국어로 답하되, 사용자가 영어로 요청하면 영어로 답한다 (Reply in English if the user writes in English).
 
 ## 1. 필수 입력 수집
 
@@ -48,7 +49,7 @@ python harness/new_project.py "<대상 폴더>" --package <패키지명> [--upst
 - `--commit` 옵션은 사용자가 초기 커밋을 명시적으로 요청한 경우에만 붙인다(사용자 Git `user.name` / `user.email` 설정이 필요하다).
 - `upstream` 원격은 위 2절의 점검·안내에 따라 자동 등록됨을 미리 알린다. `origin` 등 추가 원격 등록·푸시·게시는 별도 명시 요청이 있을 때만 수행한다.
 - **생성 범위 안내:**
-  - 소비자 소유 경로(`harness/`, `adapters/`, `templates/` — 상류 3개 경로 기준 92개 파일, 생성된 소비 저장소는 `harness/UPSTREAM` 을 포함해 93개; 상류 전용 `tests/selftest/` 와 `board/` 는 포함되지 않음)
+  - 소비자 소유 경로(`harness/`, `adapters/`, `templates/` — 상류 3개 경로 기준 93개 파일, 생성된 소비 저장소는 `harness/UPSTREAM` 을 포함해 94개; 상류 전용 `tests/selftest/` 와 `board/` 는 포함되지 않음)
   - 프로젝트 설정·문서 틀(`config/`, `docs/PRODUCT.md`, `AGENTS.md`, `CLAUDE.md`, `.gitignore`, `.gitattributes`, `harness/UPSTREAM`)
   - `.agents/skills/` 와 `.claude/skills/` 는 `new_project.py` 가 자동 복사하지 않는다.
 - **실패 시 안전 가드:** 생성 도중 실패하여 대상 폴더가 일부만 만들어져도 자동으로 재귀 삭제하지 않는다. 대상 경로와 실패 원인을 보고하고 사용자 지시를 기다린다.
