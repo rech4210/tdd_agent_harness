@@ -10,11 +10,11 @@
 
 ## 1. How it works
 
-> **Gem asks**　“Shipping is free on orders of ₩50,000 or more. What happens at exactly ₩50,000?”
+![Gem shows a ₩3,000 shipping fee on a ₩50,000 order. “Free shipping at ₩50,000, right?”](assets/gem-shipping.en.webp)
 
-Suppose the agent writes `>`. Orders just above and below the threshold look fine. **At exactly ₩50,000 the customer pays an extra ₩3,000.** We tested all three orders. The headings show order totals and each row shows the shipping fees.
+Shipping is free on orders of **₩50,000 or more**. Suppose the agent uses `>` instead of `>=`. Orders just above and below the threshold look fine. **At exactly ₩50,000 the customer pays an extra ₩3,000.** We tested all three orders. The headings show order totals and each row shows the shipping fees.
 
-![Using greater than fails only at ₩50,000. Greater than or equal passes all three shipping tests.](assets/gem-shipping.en.webp)
+![Using greater than fails only at ₩50,000. Greater than or equal passes all three shipping tests.](assets/shipping.svg)
 
 The **boundary test** catches the bug. The harness runs that test outside the coding session and checks the report. By default, a failed, skipped or empty test run blocks completion.
 
@@ -31,9 +31,7 @@ The **boundary test** catches the bug. The harness runs that test outside the co
 <details>
 <summary>See the workflow and retry paths</summary>
 
-![Implementation, optional isolated review, required checks, close and manual merge](assets/gem-workflow.en.webp)
-
-[Open the swimlane diagram and retry paths](assets/flow.en.svg)
+![Implementation, optional review, required checks, close, manual merge and retry paths](assets/flow.en.svg)
 
 </details>
 
@@ -49,6 +47,8 @@ cd tdd_agent_harness
 python harness/new_project.py ../my-project --package my_project --commit
 cd ../my-project
 ```
+
+![Gem holds up two folders. “Which one are you looking for?”](assets/gem-folders.en.webp)
 
 You now have two sibling folders. **Work in `my-project`.** Keep `tdd_agent_harness` for creating projects and running the board. The `--commit` flag creates the first commit in the new repository.
 
@@ -175,6 +175,8 @@ Run **only the step requested**.
 | Run the required checks | `python harness/flow.py verify --slice WO-01` |
 | Close the verified task | `python harness/flow.py close --slice WO-01` |
 
+![Gem reads the report. “All checks passed. Your call on the merge.”](assets/gem-workflow.en.webp)
+
 The example ends with the `wo01-closed` tag. If review returns `REVISE`, resolve and record the pre-merge findings, then verify. A second review is optional.
 
 <details>
@@ -207,7 +209,7 @@ G1, G2 and G7 are required by default. G3 is advisory. See `config/gates.toml` f
 
 **Switching between projects?** Scan the constellation map for activity, then open an item to see what is blocking it. These screenshots show a sample project, `demo-shop`.
 
-![The center star represents the project. Each constellation is one task.](assets/gem-map.en.webp)
+![Gem looks at the stars in her palm. “One constellation per task.”](assets/gem-map.en.webp)
 
 ![Constellation map showing six demo work items around the center star with status legend](assets/board-map.png)
 
@@ -220,11 +222,15 @@ python -c "import sys; sys.path.insert(0, 'board'); import board; board.serve('.
 <details>
 <summary>See review details and the timeline</summary>
 
-![Check the approval request at the top for a blocked task.](assets/gem-items.en.webp)
+![Gem points at the bell. “Hey, there’s an approval request up top.”](assets/gem-items.en.webp)
+
+Open **Items** to see the approval request and the current stage of the task.
 
 ![Items tab showing pending approval banner, work plan sidebar, and active/returned cards](assets/board-items.png)
 
-![Rewind the timeline to see which stage the task returned to.](assets/gem-timeline.en.webp)
+![Gem looks at the timeline. “Where did it go wrong? Let’s rewind.”](assets/gem-timeline.en.webp)
+
+In **Flow**, drag the timeline slider left to see which stage a task returned to.
 
 ![Flow tab showing stage columns, timeline slider, and return arcs](assets/board-flow.png)
 
@@ -260,9 +266,7 @@ python harness/upgrade.py --remote upstream --ref core-v0.9 --dry-run
 python harness/upgrade.py --remote upstream --ref core-v0.9
 ```
 
-![Consumer project and upstream harness layout showing upgrade.py sync from tdd_agent_harness plus board/ and skills/](assets/gem-folders.en.webp)
-
-[Open the detailed folder diagram](assets/structure.en.svg)
+![Project and upstream folders and the direction of updates](assets/structure.en.svg)
 
 </details>
 
