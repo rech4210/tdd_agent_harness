@@ -40,7 +40,9 @@ import board_state  # noqa: E402
 import live_runs  # noqa: E402
 
 from board_state import (  # noqa: E402, F401
+    MAX_RETENTION_DAYS,
     MAX_VIEW,
+    MIN_RETENTION_DAYS,
     OLD_WAIT_DAYS,
     RECENT,
     WAIT_TITLES,
@@ -72,8 +74,34 @@ from board_state import (  # noqa: E402, F401
 
 MAX_PROJECTS = 20
 MAX_SESSIONS = 8
+DEFAULT_DAYS_ENV = "HARNESS_BOARD_DAYS"
 PORTS = tuple(range(4747, 4752))  # 한 PC 에 현황판 하나. 앞 번호를 다른 프로그램이 쓰면 다음 번호
 APP = {"app": "agent-harness-board", "schema": 2}
+
+
+def _parse_days(raw: object, default: int = OLD_WAIT_DAYS) -> int:
+    """표시 기간(일) 값을 검증해 [MIN_RETENTION_DAYS, MAX_RETENTION_DAYS] 로 맞춘다."""
+    if isinstance(raw, bool):
+        return default
+    if isinstance(raw, int):
+        return max(MIN_RETENTION_DAYS, min(MAX_RETENTION_DAYS, raw))
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text and len(text) <= 4 and text.isascii() and text.isdigit():
+            return max(MIN_RETENTION_DAYS, min(MAX_RETENTION_DAYS, int(text)))
+    return default
+
+
+def default_retention_days() -> int:
+    """환경 변수 HARNESS_BOARD_DAYS 또는 기본값(OLD_WAIT_DAYS)."""
+    return _parse_days(os.environ.get(DEFAULT_DAYS_ENV), OLD_WAIT_DAYS)
+
+
+def _is_foreign_agy_session(project_root: Path, sid: str) -> bool:
+    try:
+        return bool(board_agy.is_foreign_session(project_root, sid))
+    except Exception:
+        return False
 
 _HTML_CSP = (
     "default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
@@ -105,6 +133,7 @@ def build_state(
     show_done: bool = False,
     map_active: bool = False,
     map_page: int = 0,
+    wait_days: int = OLD_WAIT_DAYS,
     runs_readable: bool = True,
     _snapshot: bool = False,
 ) -> dict[str, Any]:
@@ -124,6 +153,7 @@ def build_state(
         show_done=show_done,
         map_active=map_active,
         map_page=map_page,
+        wait_days=wait_days,
         runs_readable=runs_readable,
         _snapshot=_snapshot,
     )
@@ -259,14 +289,15 @@ _DIGESTS: dict[str, tuple[Any, Any, dict[str, Any]]] = {}
 
 def _summary(
     pid: str, runs: list[dict[str, Any]], events: list[dict[str, Any]], now: datetime, alive: Callable[[Any, Any], bool], keep: str = "",
-    *, todo_override: list[str | None] | None = None,
+    *, todo_override: list[str | None] | None = None, days: int = OLD_WAIT_DAYS, project_root: Path | None = None,
 ) -> dict[str, Any]:
     """목록에 보일 만큼만: 일하는 수, 할 일, 마지막으로 움직인 때, 세션들."""
     seen = _DIGESTS.get(pid)
     if seen is None or seen[0] is not runs or seen[1] is not events:  # 읽기 캐시는 바뀌지 않은 기록에 같은 목록을 준다
         _DIGESTS[pid] = seen = (runs, events, _digest(runs, events))
     d = seen[2]
-    limit = now - timedelta(days=OLD_WAIT_DAYS)
+    eff_days = _parse_days(days, OLD_WAIT_DAYS)
+    limit = now - timedelta(days=eff_days)
     up = [sid for tool, proc, born, sid in d["still"] if _run_is_alive(tool, proc, born, alive)]
     raw_waits = todo_override if todo_override is not None else d["waits"]
     waits = [w for w in raw_waits if (_parse_ts(w) or now) >= limit]
@@ -284,7 +315,17 @@ def _summary(
         "todo_last": max((w for w in waits if w), default=None),
         "_at": last,
         "sessions": [
-            {**{k: s[k] for k in ("id", "tool", "wo", "last")}, "title": _title(s["tool"], s["id"]), "running": up.count(s["id"])}
+            {
+                **{k: s[k] for k in ("id", "tool", "wo", "last")},
+                "title": _title(s["tool"], s["id"]),
+                "running": up.count(s["id"]),
+                "foreign": bool(
+                    project_root is not None
+                    and s["tool"] == "agy"
+                    and s["id"] not in up
+                    and _is_foreign_agy_session(project_root, s["id"])
+                ),
+            }
             for s in recent
         ],
     }
@@ -407,14 +448,22 @@ def _known_projects() -> dict[str, tuple[float, Path]]:
     return found
 
 
-def _asks(session: str, talks: set[str], runs: list[dict[str, Any]], mine: dict[str, dict[str, str]], now: datetime) -> dict[str, Any] | None:
-    """보이는 Claude 세션들이 지금 묻는 것과 지금까지 답한 수. 최근 7일에 움직인 세션만 본다. 하나도 못 읽으면 None."""
+def _asks(
+    session: str,
+    talks: set[str],
+    runs: list[dict[str, Any]],
+    mine: dict[str, dict[str, str]],
+    now: datetime,
+    *,
+    days: int = OLD_WAIT_DAYS,
+) -> dict[str, Any] | None:
+    """보이는 Claude 세션들이 지금 묻는 것과 지금까지 답한 수. 최근 days 일에 움직인 세션만 본다. 하나도 못 읽으면 None."""
     last: dict[str, str] = {}
     for rec in runs:
         lead = mine.get(str(rec.get("run")))
         if lead and lead["id"] in talks:
             last[lead["id"]] = max(last.get(lead["id"], ""), str(rec.get("ts") or ""))
-    limit = now - timedelta(days=OLD_WAIT_DAYS)
+    limit = now - timedelta(days=_parse_days(days, OLD_WAIT_DAYS))
     recent = sorted((s for s, t in last.items() if (_parse_ts(t) or _UTC_MIN) >= limit), key=lambda s: last[s], reverse=True)[:MAX_SESSIONS]
     got = [a for s in recent if (a := board_items.read_asks(s)) is not None]
     whole = len(got) == len({lead["id"] for lead in mine.values() if session in ("", lead["id"])})  # 하나라도 못 읽었으면 전체 수를 말하지 않는다
@@ -488,9 +537,11 @@ def read_state(
     show_done: bool = False,
     map_active: bool = False,
     map_page: int = 0,
+    days: int | None = None,
 ) -> dict[str, Any]:
     """고른 프로젝트(없으면 root)의 화면용 상태와, 이 PC 의 프로젝트 · 세션 목록."""
     now = now if now is not None else datetime.now(timezone.utc)
+    eff_days = _parse_days(days, default_retention_days())
     own = live_runs.resolve_live_root(root)
     known = _known_projects()
     pid = project if project in known else live_runs.live_runs_path(own).parent.name
@@ -514,7 +565,7 @@ def read_state(
     for wo, title in wo_titles.items():
         titles.setdefault(wo, title)
     try:
-        runs, agy_titles, agy_closed, agy_workers = board_agy.augment_project(base, runs, now)
+        runs, agy_titles, agy_closed, agy_workers = board_agy.augment_project(base, runs, now, limit_days=eff_days)
     except Exception:
         try:
             runs = board_agy.collapse_leads(runs)
@@ -552,6 +603,7 @@ def read_state(
                         show_done=show_done, titles=titles,
                         closed={k: v for k, v in closed_all.items() if k in (run_wos | todo_wos)},
                         workers=agy_workers,
+                        wait_days=eff_days,
                         runs_readable=runs_readable)
     if want_plan:
         _, _, merged = _build_todo(events)
@@ -571,13 +623,13 @@ def read_state(
         state["plan"] = None
     talks = {lead["id"] for lead in mine.values() if lead["tool"] == "claude" and session in ("", lead["id"])}
     try:
-        state["asks"] = _asks(session, talks, runs, mine, now)
+        state["asks"] = _asks(session, talks, runs, mine, now, days=eff_days)
     except Exception:
         state["asks"] = {"open": 0, "first": None, "since": None, "answers": None, "decisions": None}
-    state.update(project=base.name, unread=unread, project_id=pid, session_id=session or None)
+    state.update(project=base.name, unread=unread, project_id=pid, session_id=session or None, days=eff_days)
     home = live_runs.live_runs_path(own).parent.name
     must = {pid: base, home: own}  # 고른 것과 켠 것은 늘 보인다
-    limit = now - timedelta(days=OLD_WAIT_DAYS)
+    limit = now - timedelta(days=eff_days)
     rest = sorted(((t, k, r) for k, (t, r) in known.items() if k not in must and t >= limit.timestamp()), key=lambda x: x[0], reverse=True)
     projects = []
     for other, where in [*must.items(), *((k, r) for _, k, r in rest)]:
@@ -598,7 +650,7 @@ def read_state(
                 r = raw_r
             e = raw_e
             todo_override = _project_summary_waits(other, where, r, e, other_unread, other_skipped, now)
-        info = _summary(other, r, e, now, alive, session if other == pid else "", todo_override=todo_override)
+        info = _summary(other, r, e, now, alive, session if other == pid else "", todo_override=todo_override, days=eff_days, project_root=where)
         at = info.pop("_at")
         if other in must or info["running"] or at >= limit:
             projects.append((at, {"id": other, "name": where.name, "last": _iso(at), **info}))
@@ -693,8 +745,15 @@ class BoardHTTPServer(http.server.ThreadingHTTPServer):
         if not isinstance(sys.exc_info()[1], ConnectionError):
             super().handle_error(request, client_address)
 
-    def __init__(self, server_address: tuple[str, int], handler_cls: type[http.server.BaseHTTPRequestHandler], root: Path) -> None:
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler_cls: type[http.server.BaseHTTPRequestHandler],
+        root: Path,
+        default_days: int | None = None,
+    ) -> None:
         self.board_root = root
+        self.default_days = _parse_days(default_days, default_retention_days())
         super().__init__(server_address, handler_cls)
 
 
@@ -758,11 +817,14 @@ class BoardHandler(http.server.BaseHTTPRequestHandler):
             srv = self.server
             assert isinstance(srv, BoardHTTPServer)
             ask = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            raw_days = ask.get("days", [""])[0]
+            req_days = _parse_days(raw_days, srv.default_days) if raw_days else srv.default_days
             state = read_state(srv.board_root, project=ask.get("p", [""])[0], session=ask.get("s", [""])[0],
                                log=ask.get("log", [""])[0] == "1", chart=ask.get("chart", [""])[0],
                                at=ask.get("at", [""])[0], show_done=ask.get("done", [""])[0] == "1",
                                map_active=ask.get("active", [""])[0] == "1",
-                               map_page=_parse_page(ask.get("page", [""])[0]))
+                               map_page=_parse_page(ask.get("page", [""])[0]),
+                               days=req_days)
             if "chart" in state and "log" not in state:
                 # 별 탭은 chart.groups만 읽는다. 같은 실행의 작업 기록 사본을 또 보내지 않는다.
                 state.pop("runs", None)
@@ -814,9 +876,9 @@ class BoardHandler(http.server.BaseHTTPRequestHandler):
         raise AttributeError(name)
 
 
-def make_server(root: Path | str, host: str = "127.0.0.1", port: int = 0) -> BoardHTTPServer:
+def make_server(root: Path | str, host: str = "127.0.0.1", port: int = 0, *, days: int | None = None) -> BoardHTTPServer:
     """127.0.0.1 의 빈 포트에서 여러 요청을 동시에 처리하는 읽기 전용 서버를 만든다."""
-    return BoardHTTPServer((host, port), BoardHandler, Path(root))
+    return BoardHTTPServer((host, port), BoardHandler, Path(root), default_days=days)
 
 
 def _already_open(port: int, timeout: float = 1) -> bool:
@@ -842,6 +904,7 @@ def _open_or_join(
     ports: Sequence[int],
     *,
     allow_fallback: bool = True,
+    days: int | None = None,
 ) -> tuple[BoardHTTPServer | None, int]:
     """(새 서버, 포트) 또는 이미 떠 있으면 (None, 그 포트)."""
     port = _find_open(ports)
@@ -849,14 +912,14 @@ def _open_or_join(
         return None, port
     for port in ports:
         try:
-            srv = make_server(root, port=port)
+            srv = make_server(root, port=port, days=days)
             return srv, srv.server_address[1]
         except OSError:
             if _already_open(port, 4):  # 바로 전에 다른 세션이 켰다. 막 켜지는 중이면 조금 기다린다
                 return None, port
     if not allow_fallback:
         raise OSError(f"지정한 포트를 사용할 수 없습니다: {', '.join(str(p) for p in ports)}")
-    srv = make_server(root)
+    srv = make_server(root, days=days)
     return srv, srv.server_address[1]
 
 
@@ -876,6 +939,7 @@ def serve(
     ports: Sequence[int] = PORTS,
     requested_live_quota: bool = False,
     allow_port_fallback: bool = True,
+    days: int | None = None,
 ) -> int:
     """이 PC 의 현황판을 연다. 이미 떠 있으면 그 화면을 이 프로젝트로 열고 끝난다."""
     try:
@@ -883,7 +947,7 @@ def serve(
     except OSError:
         mine = ""
     try:
-        srv, port = _open_or_join(root, ports, allow_fallback=allow_port_fallback)
+        srv, port = _open_or_join(root, ports, allow_fallback=allow_port_fallback, days=days)
     except OSError as exc:
         print(f"오류: {exc}", file=sys.stderr, flush=True)
         return 2
@@ -914,23 +978,38 @@ def serve(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI 진입점: python board/board.py [root] [--live-quota] [--no-open] [--port N]."""
+    """CLI 진입점: python board/board.py [root] [--live-quota] [--no-open] [--port N] [--days N]."""
     ap = argparse.ArgumentParser(description="하네스 작업 현황판 로컬 서버")
     ap.add_argument("root", nargs="?", default=".", help="등록할 프로젝트 경로 (기본값: 현재 폴더)")
     ap.add_argument("--live-quota", action="store_true", help="Claude/AGY 실시간 한도 조회를 켭니다 (HARNESS_BOARD_QUOTA_LIVE=1)")
     ap.add_argument("--no-open", action="store_true", help="브라우저를 자동으로 열지 않습니다")
     ap.add_argument("--port", type=int, default=0, help=f"사용할 포트 (기본값: {PORTS[0]}~{PORTS[-1]} 자동 탐색)")
+    ap.add_argument(
+        "--days",
+        type=int,
+        default=None,
+        help=f"표시 기간(일, {MIN_RETENTION_DAYS}~{MAX_RETENTION_DAYS}, 기본값: {OLD_WAIT_DAYS} 또는 {DEFAULT_DAYS_ENV})",
+    )
     args = ap.parse_args(list(argv) if argv is not None else None)
+    if args.days is not None and not (MIN_RETENTION_DAYS <= args.days <= MAX_RETENTION_DAYS):
+        print(
+            f"오류: --days 값은 {MIN_RETENTION_DAYS}~{MAX_RETENTION_DAYS} 사이여야 합니다 (입력값: {args.days}).",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 2
     if args.live_quota:
         os.environ["HARNESS_BOARD_QUOTA_LIVE"] = "1"
     explicit_port = args.port > 0
     ports: Sequence[int] = (args.port,) if explicit_port else PORTS
+    extra_serve_kw: dict[str, Any] = {"days": args.days} if args.days is not None else {}
     return serve(
         args.root,
         open_browser=not args.no_open,
         ports=ports,
         requested_live_quota=args.live_quota,
         allow_port_fallback=not explicit_port,
+        **extra_serve_kw,
     )
 
 

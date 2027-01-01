@@ -56,6 +56,8 @@ _ROLE_TO_STAGE: dict[str, str] = {
 }
 
 OLD_WAIT_DAYS = 7
+MIN_RETENTION_DAYS = 1
+MAX_RETENTION_DAYS = 90
 MAX_VIEW = 300
 RECENT = 12
 _VALID_END_STATUSES = frozenset({"ok", "fail", "timeout", "ended_unknown"})
@@ -366,6 +368,7 @@ def build_state(
     show_done: bool = False,
     map_active: bool = False,
     map_page: int = 0,
+    wait_days: int = OLD_WAIT_DAYS,
     runs_readable: bool = True,
     _snapshot: bool = False,
 ) -> dict[str, Any]:
@@ -380,7 +383,8 @@ def build_state(
         prev = effective_closed.get(fwo)
         if fwo not in effective_closed or (prev is not None and fdt > prev):
             effective_closed[fwo] = fdt
-    limit = now_dt - timedelta(days=OLD_WAIT_DAYS)
+    eff_days = max(MIN_RETENTION_DAYS, min(MAX_RETENTION_DAYS, int(wait_days)))
+    limit = now_dt - timedelta(days=eff_days)
     for t in waits:
         t["old"] = (since := _parse_ts(t["since"])) is not None and since < limit
     todo = sorted(waits, key=lambda t: t["old"])

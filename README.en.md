@@ -4,7 +4,7 @@
 
 # Is your agent’s code ready to merge?
 
-Just describe what you want in plain language. No CLI flags to memorize and no edge-case test lists to spoon-feed.
+Just describe what you want in plain language. No CLI flags to memorize and no edge-case test lists to spoon-feed. Built to minimize human hand-holding while keeping AI-written code tested and well-structured as your project grows.
 
 Instead of trusting the coding agent’s word, **the harness runs tests and quality checks outside the chat**, and on risky or larger changes **a fresh AI session runs the code in an isolated copy to catch missed holes**. Once everything passes, you decide when to merge.
 
@@ -126,6 +126,20 @@ If the review session requests changes, your agent fixes and logs pre-merge find
 | `/harness-refactor` | **Explicit invocation only** — run structural diagnosis and safe `G1`/`G7` refactoring *(never auto-triggers on casual remarks)* | [SKILL.md](templates/skills/harness-refactor/SKILL.md) |
 
 <details>
+<summary><b>Real-world /harness-refactor results</b>　Before / After on 2 Python + JS projects</summary>
+
+Measured on two live Python + JS codebases using `/harness-refactor` (behavior 100% preserved, zero weakened tests or suppression comments).
+
+| Codebase & goal | Key metric | Before | After | Change |
+|:---|:---|---:|---:|:---|
+| **66-module app** *(gate recovery)* | `G7 xenon` Rank B modules / target B funcs | 2 / 23 | **0 / 0** | **Gate restored · max CC 10→5 (-50%)** |
+| **66-module app** *(gate recovery)* | `G2` unit tests / layer guard | 1,026 / open | **1,026 / `closed_layers` + 4 layers** | **0 regressions · tightened** |
+| **95-module app** *(preventive cleanup)* | `CC = 10` funcs / 4 large modules LOC | 16 / 2,895 | **0 / 1,482** | **Ceiling -100% · LOC -48.8%** |
+| **95-module app** *(preventive cleanup)* | `G2` unit tests / `never_import` rules | 1,308 / 3 | **1,314 / 27** | **+6 JS tests · +24 pure tightening** |
+
+</details>
+
+<details>
 <summary><b>Curious what runs under the hood?</b>　4-file manual walkthrough, agent commands & gate list</summary>
 
 **① Register a unit of work (`slice`).** Save the shipping rule in `specs/shipping/spec.md` and append this entry to `config/slices.toml`:
@@ -207,7 +221,7 @@ Running agents across several projects at once? The board shows **what is moving
 
 ![Gem looks at the stars in her palm. “One constellation per task.”](assets/gem-map.en.webp)
 
-![Constellation map showing six demo work items around the center star with status legend](assets/board-map.png)
+![Constellation map showing six demo work items around the center star with status legend](assets/board-map.en.png)
 
 Ask your agent *"open the board"* from `tdd_agent_harness`, or run:
 
@@ -222,13 +236,13 @@ python -c "import sys; sys.path.insert(0, 'board'); import board; board.serve('.
 
 **Items** surfaces questions waiting for your decision alongside the current stage of each task.
 
-![Items tab showing pending approval banner, work plan sidebar, and active/returned cards](assets/board-items.png)
+![Items tab showing pending approval banner, work plan sidebar, and active/returned cards](assets/board-items.en.png)
 
 ![Gem looks at the timeline. “Where did it go wrong? Let’s rewind.”](assets/gem-timeline.en.webp)
 
 In **Flow**, drag the timeline slider left to see exactly where a task bounced back.
 
-![Flow tab showing stage columns, timeline slider, and return arcs](assets/board-flow.png)
+![Flow tab showing stage columns, timeline slider, and return arcs](assets/board-flow.en.png)
 
 </details>
 
@@ -244,9 +258,12 @@ In **Flow**, drag the timeline slider left to see exactly where a task bounced b
 Inside `my-project`, ask your agent *"preview upgrading the harness from upstream `core-v1.0`"*, or run:
 
 ```bash
+python harness/upgrade.py --remote upstream --check
 python harness/upgrade.py --remote upstream --ref core-v1.0 --dry-run
 python harness/upgrade.py --remote upstream --ref core-v1.0
 ```
+
+To get notified on new releases, enable **Watch → Custom → Releases** on GitHub.
 
 ![Project and upstream folders and the direction of updates](assets/structure.en.svg)
 
@@ -255,3 +272,5 @@ python harness/upgrade.py --remote upstream --ref core-v1.0
 ## Docs
 
 [HOW-IT-WORKS.md](HOW-IT-WORKS.md) (KO) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [Architecture](docs/architecture.md) · [Sync](docs/harness-sync.md) · [Threat Model](docs/threat-model.md)
+
+This public repository is a clean release mirror exported from the internal development repo after passing the 59-suite selftest (`python tests/selftest_runner.py`).

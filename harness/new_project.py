@@ -406,9 +406,11 @@ def main() -> int:
             return 1
 
         # P6: harness/init.py --package <이름> 실행
+        init_env = {**os.environ, "HARNESS_LIVE_DISABLE": os.environ.get("HARNESS_LIVE_DISABLE", "1")}
         init_step = subprocess.run(
             [sys.executable, "harness/init.py", "--package", args.package],
-            cwd=target_path
+            cwd=target_path,
+            env=init_env,
         )
         if init_step.returncode != 0:
             print("오류: harness/init.py 실행 실패", file=sys.stderr)

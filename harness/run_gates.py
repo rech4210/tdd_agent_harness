@@ -313,6 +313,7 @@ def main() -> int:
     ap.add_argument("--only", default="", help="쉼표로 나눈 검사 이름. 없으면 전부")
     ap.add_argument("--keep-going", action="store_true")
     ap.add_argument("--feedback", action="store_true", help="기록을 남기지 않는 중간 확인")
+    ap.add_argument("--no-live", action="store_true", help="현황판 실행 기록(runs.jsonl)을 남기지 않습니다 (HARNESS_LIVE_DISABLE=1)")
     ap.add_argument("--cause", default="", help=argparse.SUPPRESS)
     args = ap.parse_args()
     try:
@@ -395,13 +396,17 @@ def main() -> int:
             for rel in ([g["report"]] if g.get("kind") == "coverage" and g.get("report") else []) + ([g["test_report"]] if g.get("test_report") else []):
                 (ROOT / rel).unlink(missing_ok=True)
     env = {**os.environ, **{k: str(v) for k, v in cfg.get("env", {}).items()}, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
+    if args.no_live:
+        env["HARNESS_LIVE_DISABLE"] = "1"
     head, started = git("rev-parse", "HEAD"), datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
     dirty = [ln for ln in git("status", "--porcelain").splitlines() if not ln[3:].startswith("reports/")]
     live = None
     live_wo = args.wo or args.slice or _infer_branch_wo() or None
-    with contextlib.suppress(Exception):
-        live = live_runs.start_run(ROOT, tool="run_gates", role="gate", wo=live_wo, workdir=ROOT,
-                                   task=" · ".join(x for x in ("피드백 검사" if args.feedback else "게이트 판정", args.slice, ",".join(sorted(only))) if x))
+    if not args.no_live:
+        with contextlib.suppress(Exception):
+            live = live_runs.start_run(ROOT, tool="run_gates", role="gate", wo=live_wo, workdir=ROOT,
+                                       task=" · ".join(x for x in ("피드백 검사" if args.feedback else "게이트 판정", args.slice, ",".join(sorted(only))) if x),
+                                       env=env)
     results, failed = [], []
     try:
         for g in chosen:
@@ -419,9 +424,10 @@ def main() -> int:
         kind = "FEEDBACK" if args.feedback else "PARTIAL" if args.only else "SLICE" if args.slice else "ALL"
         verdict = "PASS" if (done and not failed) else "FAIL"
         note = f"{kind} {verdict}" if done else "검사를 끝내지 못함"
-        with contextlib.suppress(Exception):
-            live_runs.end_run(live, status="ok" if done and not failed else "fail", failed=failed, note=note,
-                              skipped=[r["id"] for r in results if r["passed"] is None] or None)
+        if live is not None:
+            with contextlib.suppress(Exception):
+                live_runs.end_run(live, status="ok" if done and not failed else "fail", failed=failed, note=note,
+                                  skipped=[r["id"] for r in results if r["passed"] is None] or None, env=env)
     passed = not failed and len(results) == len(chosen)
     report = {"wo": args.wo, "slice": args.slice, "role": args.role, "base": args.base, "started": started, "passed": passed,
               "target_sha": head, "dirty": bool(dirty), "gates": results}

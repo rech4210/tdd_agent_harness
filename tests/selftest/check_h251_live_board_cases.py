@@ -706,6 +706,31 @@ class Hooks(unittest.TestCase):
             self.assertEqual(review_run._infer_wo(Path(name)), "WO-H251")
         self.assertEqual(review_run._infer_wo(Path("WO-SA06b-r1.md")), "WO-SA06b")
 
+    def test_run_gates_no_live_writes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            ws = Path(d) / "ws"
+            copy_harness_tree(ws)
+            (ws / "config/gates.toml").write_text(
+                '[harness]\nadapter = "python"\n\n[[gate]]\nid = "G2"\nname = "단위 시험"\n'
+                'cmd = ["python", "-c", "raise SystemExit(0)"]\n',
+                encoding="utf-8",
+            )
+            git_repo(ws)
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"], cwd=ws, check=True)
+            env = {**os.environ}
+            env.pop("HARNESS_LIVE_DISABLE", None)
+            p = subprocess.run(
+                [sys.executable, "harness/run_gates.py", "--role", "implementer", "--base", "HEAD", "--only", "G2", "--no-live"],
+                cwd=ws,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertFalse(live_runs.live_runs_path(ws).exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

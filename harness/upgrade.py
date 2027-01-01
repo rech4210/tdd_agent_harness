@@ -23,6 +23,7 @@
   사용자 확인 한 번으로만(대화형이면 묻고, 비대화형은 묻지 않고 건너뜀, --config-slots yes 면 바로) — 값은 사용자가 채운다
 
 사용:
+  python harness/upgrade.py --remote upstream --check                # 상류 최신 버전 · 커밋만 확인 (읽기 전용)
   python harness/upgrade.py --remote upstream --ref main --dry-run   # 바뀔 파일만 보기
   python harness/upgrade.py --remote upstream --ref main             # 하네스 소유 경로만 가져오기
   python harness/upgrade.py --remote upstream --ref main --config-slots yes   # 빈 설정 자리도 한 번에 추가
@@ -73,6 +74,114 @@ def _sanitize_stderr(text: str, *secrets: str) -> str:
         if s:
             cleaned = cleaned.replace(s, "<redacted>")
     return _REDACT_TOKEN_RE.sub("<redacted>", cleaned)
+
+
+_CORE_TAG_RE = re.compile(r"^core-v(\d+(?:\.\d+)*)$")
+
+
+def _parse_core_version(tag: str) -> tuple[int, ...] | None:
+    m = _CORE_TAG_RE.match(tag.strip())
+    if not m:
+        return None
+    return tuple(int(part) for part in m.group(1).split("."))
+
+
+def _parse_ls_remote(stdout: str) -> tuple[dict[str, str], dict[str, str]]:
+    """git ls-remote 출력에서 (refs, tags) 를 뽑는다. 주석 태그는 ^{} 커밋 OID 를 우선한다."""
+    refs: dict[str, str] = {}
+    tags: dict[str, str] = {}
+    peeled: set[str] = set()
+    for line in stdout.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2:
+            continue
+        oid, refname = parts
+        if not oid or not refname:
+            continue
+        refs[refname] = oid
+        if refname.startswith("refs/tags/"):
+            raw_tag = refname[len("refs/tags/"):]
+            if raw_tag.endswith("^{}"):
+                tag_name = raw_tag[:-3]
+                tags[tag_name] = oid
+                peeled.add(tag_name)
+            elif raw_tag not in peeled:
+                tags[raw_tag] = oid
+    return refs, tags
+
+
+def _print_remote_error(action: str, remote: str, ref: str, stderr: str) -> None:
+    url_proc = git("remote", "get-url", remote)
+    raw_secrets = []
+    if not _is_safe_remote_name(remote):
+        raw_secrets.append(remote)
+    if url_proc.returncode == 0 and url_proc.stdout.strip():
+        raw_secrets.append(url_proc.stdout.strip())
+    print(f"{action} 실패: {_sanitize_stderr(stderr.strip(), *raw_secrets)}")
+    label = _remote_label(remote)
+    if url_proc.returncode != 0:
+        if not _is_safe_remote_name(remote):
+            print(
+                f"힌트: {label} 에 접근할 수 없다. "
+                f"네트워크 · 경로 · 인증 · 브랜치({ref})를 확인한다."
+            )
+        else:
+            print(f"힌트: 원격 '{label}' 이 설정되어 있지 않다. 먼저 등록하거나 다른 원격을 지정한다:")
+            print(f"  git remote add {label} <상류 저장소 주소 또는 로컬 경로>")
+            print(f"  또는: python harness/upgrade.py --remote <원격이름> --ref {ref}")
+    else:
+        print(
+            f"힌트: 원격 '{label}' 에 접근할 수 없다. "
+            f"네트워크 · 경로 · 원격 주소(git remote -v) · 브랜치({ref})를 확인한다."
+        )
+
+
+def check_upstream_update(remote: str, ref: str) -> int:
+    """fetch 나 파일 변경 없이 git ls-remote 로 상류 최신 버전 · 커밋만 확인한다."""
+    res = git(
+        "ls-remote",
+        remote,
+        f"refs/heads/{ref}",
+        f"refs/tags/{ref}",
+        f"refs/tags/{ref}^{{}}",
+        "refs/tags/core-v*",
+        "HEAD",
+    )
+    if res.returncode != 0:
+        _print_remote_error("버전 확인", remote, ref, res.stderr)
+        return 1
+    refs, tags = _parse_ls_remote(res.stdout)
+    current = RECORD.read_text(encoding="utf-8").strip() if RECORD.exists() else ""
+    label = _remote_label(remote)
+    ref_oid = refs.get(f"refs/heads/{ref}") or tags.get(ref) or (refs.get("HEAD") if ref == "HEAD" else "")
+
+    versioned = [
+        (ver, tag_name, oid)
+        for tag_name, oid in tags.items()
+        if (ver := _parse_core_version(tag_name)) is not None
+    ]
+    if versioned:
+        _, latest_tag, latest_oid = max(versioned, key=lambda item: item[0])
+        if current and current == latest_oid:
+            print(f"최신 버전입니다: {latest_tag} ({latest_oid[:10]})")
+            if ref_oid and ref_oid != latest_oid:
+                print(f"참고: {ref} 최신 커밋은 {ref_oid[:10]} 입니다")
+        else:
+            cur_txt = current[:10] if current else "기록 없음"
+            print(f"새 버전이 있습니다: {latest_tag} ({latest_oid[:10]}) — 현재: {cur_txt}")
+            print(f"미리보기: python harness/upgrade.py --remote {label} --ref {latest_tag} --dry-run")
+        return 0
+
+    if not ref_oid:
+        print(f"원격 '{label}' 에서 참조 '{ref}' 를 찾을 수 없다")
+        return 1
+    if current and current == ref_oid:
+        print(f"최신 상태입니다: {ref} ({ref_oid[:10]})")
+    else:
+        cur_txt = current[:10] if current else "기록 없음"
+        print(f"상류 업데이트가 있습니다: {ref} ({ref_oid[:10]}) — 현재: {cur_txt}")
+        print(f"미리보기: python harness/upgrade.py --remote {label} --ref {ref} --dry-run")
+    return 0
 
 OWNED = ["harness", "adapters", "templates"]
 RECORD = ROOT / "harness" / "UPSTREAM"  # 마지막으로 가져온 상류 커밋
@@ -719,11 +828,16 @@ def main() -> int:
     ap.add_argument("--remote", default="upstream")
     ap.add_argument("--ref", default="main")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--check", action="store_true",
+                    help="파일을 바꾸거나 fetch 하지 않고 상류 최신 버전 · 커밋만 확인")
     ap.add_argument("--continue-from", default=None)
     ap.add_argument("--prev-upstream", default=None)
     ap.add_argument("--config-slots", choices=("ask", "yes", "no"), default="ask",
                     help="없는 모델 · 세션 설정 자리 추가: ask(대화형이면 한 번 묻기) | yes | no")
     args = ap.parse_args()
+
+    if args.check:
+        return check_upstream_update(args.remote, args.ref)
 
     if args.continue_from:
         # 자기 교체 뒤 옛 코드가 넘긴 대상만 받는다. 커밋이 아니면 아무것도 바꾸지 않는다 (리드 보정)
@@ -764,29 +878,7 @@ def main() -> int:
         return 1
     fetch = git("fetch", args.remote, args.ref)
     if fetch.returncode != 0:
-        url_proc = git("remote", "get-url", args.remote)
-        raw_secrets = []
-        if not _is_safe_remote_name(args.remote):
-            raw_secrets.append(args.remote)
-        if url_proc.returncode == 0 and url_proc.stdout.strip():
-            raw_secrets.append(url_proc.stdout.strip())
-        print(f"가져오기 실패: {_sanitize_stderr(fetch.stderr.strip(), *raw_secrets)}")
-        label = _remote_label(args.remote)
-        if url_proc.returncode != 0:
-            if not _is_safe_remote_name(args.remote):
-                print(
-                    f"힌트: {label} 에 접근할 수 없다. "
-                    f"네트워크 · 경로 · 인증 · 브랜치({args.ref})를 확인한다."
-                )
-            else:
-                print(f"힌트: 원격 '{label}' 이 설정되어 있지 않다. 먼저 등록하거나 다른 원격을 지정한다:")
-                print(f"  git remote add {label} <상류 저장소 주소 또는 로컬 경로>")
-                print(f"  또는: python harness/upgrade.py --remote <원격이름> --ref {args.ref}")
-        else:
-            print(
-                f"힌트: 원격 '{label}' 에 접근할 수 없다. "
-                f"네트워크 · 경로 · 원격 주소(git remote -v) · 브랜치({args.ref})를 확인한다."
-            )
+        _print_remote_error("가져오기", args.remote, args.ref, fetch.stderr)
         return 1
     parse = git("rev-parse", "--verify", "-q", "FETCH_HEAD^{commit}")
     target = parse.stdout.strip()
@@ -877,7 +969,8 @@ def main() -> int:
             sub_cmd.extend(["--prev-upstream", previous])
         if args.config_slots != "ask":
             sub_cmd.extend(["--config-slots", args.config_slots])
-        sub = subprocess.run(sub_cmd)
+        sub_env = {**os.environ, "HARNESS_LIVE_DISABLE": os.environ.get("HARNESS_LIVE_DISABLE", "1")}
+        sub = subprocess.run(sub_cmd, env=sub_env)
         return sub.returncode
 
     print_docs_and_roles(docs_to_add, docs_to_update, docs_to_skip, roles_to_add, roles_to_update, roles_to_skip)

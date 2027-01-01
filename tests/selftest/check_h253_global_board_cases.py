@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import http.client
 import http.server
 import io
 import json
@@ -14,8 +15,8 @@ import tempfile
 import threading
 import unittest
 import urllib.request
-from contextlib import redirect_stdout
-from datetime import datetime, timezone
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -577,6 +578,63 @@ class Leftovers(unittest.TestCase):
 
     def test_known_tools(self) -> None:
         self.assertEqual([run_tokens.known_tool(a) for a in (["claude", "-p"], ["C:\\x\\agy.exe"], ["python", "claude"], [])], [True, True, False, False])
+
+
+class RetentionDays(Case):
+    def test_read_state_and_build_state_respect_days(self) -> None:
+        a = self.project("a")
+        old_s = "cccccccc-1111-4222-8333-444444444444"
+        new_s = "dddddddd-1111-4222-8333-444444444444"
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        old_ts = (now - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        new_ts = (now - timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        f = live_runs.live_runs_path(a)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        recs = [
+            {"ev": "start", "run": "old1111111111111", "ts": old_ts, "tool": "t", "role": "implementer", "wo": "WO-OLD", "lead": {"tool": "codex", "id": old_s}},
+            {"ev": "end", "run": "old1111111111111", "ts": old_ts, "status": "ok"},
+            {"ev": "start", "run": "new1111111111111", "ts": new_ts, "tool": "t", "role": "implementer", "wo": "WO-NEW", "lead": {"tool": "codex", "id": new_s}},
+            {"ev": "end", "run": "new1111111111111", "ts": new_ts, "status": "ok"},
+        ]
+        f.write_text("\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+        (a / "reports").mkdir(exist_ok=True)
+        wait_2d = (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        (a / "reports/events.jsonl").write_text(json.dumps({"kind": "human_wait_start", "stage": "H3", "wo": "WO-W", "ts": wait_2d}) + "\n", encoding="utf-8")
+
+        s1 = board.read_state(a, now=now, days=1)
+        s14 = board.read_state(a, now=now, days=14)
+        self.assertEqual(s1["days"], 1)
+        self.assertEqual(s14["days"], 14)
+        self.assertEqual({x["id"] for x in s1["projects"][0]["sessions"]}, {new_s})
+        self.assertEqual({x["id"] for x in s14["projects"][0]["sessions"]}, {new_s, old_s})
+        self.assertTrue(s1["todo"][0]["old"])
+        self.assertFalse(s14["todo"][0]["old"])
+
+        with mock.patch.dict(os.environ, {"HARNESS_BOARD_DAYS": "30"}):
+            s_env = board.read_state(a, now=now)
+        self.assertEqual(s_env["days"], 30)
+
+        srv = board.make_server(a, days=14)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
+            conn.request("GET", "/state.json?days=2")
+            res = conn.getresponse()
+            body = json.loads(res.read().decode("utf-8"))
+            self.assertEqual((res.status, body["days"]), (200, 2))
+            self.assertEqual({x["id"] for x in body["projects"][0]["sessions"]}, {new_s})
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_cli_days_validation_rejects_out_of_range(self) -> None:
+        a = self.project("a")
+        for bad in ("0", "999"):
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = board.main([str(a), "--no-open", "--days", bad])
+            self.assertEqual(code, 2, err.getvalue())
 
 
 if __name__ == "__main__":

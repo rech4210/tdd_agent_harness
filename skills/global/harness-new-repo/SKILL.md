@@ -53,6 +53,7 @@ python harness/new_project.py "<대상 폴더>" --package <패키지명> [--upst
   - 프로젝트 설정·문서 틀(`config/`, `docs/PRODUCT.md`, `AGENTS.md`, `CLAUDE.md`, `.gitignore`, `.gitattributes`, `harness/UPSTREAM`)
   - 프로젝트 스킬(`templates/skills/*`: `handoff`, `harness-info`, `harness-models`, `harness-refactor`)은 생성 시 `.agents/skills/` 와 `.claude/skills/` 에 자동 설치된다(`--commit` 사용 시 첫 커밋에 함께 포함됨). 전역 스킬(`harness-install`, `harness-new-repo`)은 복사하지 않는다.
 - **실패 시 안전 가드:** 생성 도중 실패하여 대상 폴더가 일부만 만들어져도 자동으로 재귀 삭제하지 않는다. 대상 경로와 실패 원인을 보고하고 사용자 지시를 기다린다.
+- **관리 세션 격리:** 상류·관리 대화창에서 새 소비 저장소의 점검·게이트 명령(`harness/run_gates.py`, `harness/doctor.py` 등)을 대신 실행할 때는 `HARNESS_LIVE_DISABLE=1`(또는 `run_gates.py --no-live`)을 붙여 관리 세션이 소비 저장소 현황판 세션 목록에 섞이지 않게 한다.
 
 ## 4. 생성 후 선택 단계
 

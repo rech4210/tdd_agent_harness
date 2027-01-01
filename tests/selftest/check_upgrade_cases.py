@@ -180,6 +180,56 @@ def main() -> int:
             and rc_e19 == 0 and not reexec_calls and applied,
             f"dry={r5_dry.returncode}/self={'자기 교체' in r5_dry.stdout} rc={rc_e19} reexec={reexec_calls} applied={applied}",
         ))
+
+        # UP-CHECK: --check 는 fetch·파일 변경 없이 주석 태그 ^{} · 숫자 버전 정렬 · 브랜치 대체 · 비밀 가림을 지킨다
+        p_chk = make_project(base, up, "p_chk")
+        up_head = sh(up, "git", "rev-parse", "HEAD").stdout.strip()
+        (p_chk / "harness" / "UPSTREAM").write_text(up_head + "\n", encoding="utf-8", newline="\n")
+        sh(p_chk, "git", "add", "harness/UPSTREAM")
+        sh(p_chk, "git", "commit", "--allow-empty", "-qm", "sync upstream record")
+        fetch_head = p_chk / ".git" / "FETCH_HEAD"
+        if fetch_head.exists():
+            fetch_head.unlink()
+
+        # 1) 태그 없는 원격: --ref main 과 비교
+        rc_branch = sh(p_chk, PY, "harness/upgrade.py", "--remote", "origin", "--ref", "main", "--check", check=False)
+
+        # 2) 주석 태그 core-v1.0: ^{} 커밋 OID 로 최신 판정
+        sh(up, "git", "tag", "-a", "core-v1.0", "-m", "release v1.0")
+        rc_v10 = sh(p_chk, PY, "harness/upgrade.py", "--remote", "origin", "--check", check=False)
+
+        # 3) core-v1.2 와 core-v1.10 추가 + 소비 저장소 OWNED 더러움 상태에서도 읽기 전용으로 core-v1.10 선택
+        with (up / "templates" / "issue-log.md").open("a", encoding="utf-8") as f:
+            f.write("\n# v1.2\n")
+        sh(up, "git", "commit", "-qam", "upstream v1.2")
+        sh(up, "git", "tag", "-a", "core-v1.2", "-m", "release v1.2")
+        with (up / "templates" / "issue-log.md").open("a", encoding="utf-8") as f:
+            f.write("\n# v1.10\n")
+        sh(up, "git", "commit", "-qam", "upstream v1.10")
+        sh(up, "git", "tag", "-a", "core-v1.10", "-m", "release v1.10")
+        with (p_chk / "harness" / "flow.py").open("a", encoding="utf-8") as f:
+            f.write("\n# local dirty\n")
+        rc_v110 = sh(p_chk, PY, "harness/upgrade.py", "--remote", "origin", "--check", check=False)
+        still_old_rec = (p_chk / "harness" / "UPSTREAM").read_text(encoding="utf-8").strip() == up_head
+        no_fetch_head = not fetch_head.exists()
+
+        # 4) 인증정보가 포함된 실패 URL 비밀 가림
+        bad_chk = "https://user:SECRET_CHK_1@127.0.0.1:1/nonexistent.git?token=SECRET_CHK_2"
+        rc_bad = sh(p_chk, PY, "harness/upgrade.py", "--remote", bad_chk, "--check", check=False)
+        bad_out = rc_bad.stdout + rc_bad.stderr
+
+        results.append((
+            "UP-CHECK --check 읽기 전용 버전 확인(주석 태그 · 숫자 정렬 1.10>1.2 · 브랜치 · 비밀 가림)",
+            rc_branch.returncode == 0 and "최신 상태입니다: main" in rc_branch.stdout
+            and rc_v10.returncode == 0 and "최신 버전입니다: core-v1.0" in rc_v10.stdout
+            and rc_v110.returncode == 0 and "새 버전이 있습니다: core-v1.10" in rc_v110.stdout
+            and "--ref core-v1.10 --dry-run" in rc_v110.stdout
+            and still_old_rec and no_fetch_head
+            and rc_bad.returncode != 0 and "SECRET_CHK_1" not in bad_out and "SECRET_CHK_2" not in bad_out
+            and "<지정 원격>" in bad_out,
+            f"br={rc_branch.returncode}/{rc_branch.stdout.strip()!r} v10={rc_v10.stdout.strip()!r} "
+            f"v110={rc_v110.stdout.strip()!r} old_rec={still_old_rec} no_fh={no_fetch_head} bad={bad_out[-120:]!r}",
+        ))
     except subprocess.CalledProcessError as e:
         results.append(("실행 실패", False, f"{e.cmd} {e.stderr[-200:]}"))
     finally:

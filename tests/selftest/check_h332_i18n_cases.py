@@ -468,6 +468,15 @@ class TestSkillsAndAgentsI18n(unittest.TestCase):
                 if src.is_file() and dst.is_file():
                     self.assertEqual(src.read_bytes(), dst.read_bytes(), f"out of sync: {name}")
 
+    def test_board_nav_days_and_past_fold_i18n(self) -> None:
+        html = (ROOT / "board/board.html").read_text(encoding="utf-8")
+        self.assertIn('id="nav-days"', html)
+        self.assertIn("data-past-p=", html)
+        self.assertIn("Retention window", html)
+        self.assertIn("표시 기간", html)
+        self.assertIn("Hide past/external sessions", html)
+        self.assertIn("과거·외부 세션 접기", html)
+
 
 if __name__ == "__main__":
     unittest.main()

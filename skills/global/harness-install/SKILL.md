@@ -40,6 +40,10 @@ description: 에이전트 하네스의 실행 환경(Python 3.12+, Git, 선택�
 `harness/UPSTREAM` 또는 `harness/upgrade.py` 가 있으면 기존 소비 저장소다.
 
 - `harness/new_project.py` 를 다시 실행하지 않는다. 반드시 업그레이드 경로를 사용한다.
+- **최신 버전 확인(읽기 전용):** 네트워크를 한 번만 조회해 `fetch`·파일 변경 없이 최신 `core-v*` 태그와 `harness/UPSTREAM` 을 비교한다:
+  ```
+  python harness/upgrade.py --remote <원격> --check
+  ```
 - **업그레이드 미리보기 우선:** 먼저 아래 명령으로 바뀔·삭제될 파일을 확인하고 사용자에게 쉬운 말로 설명한다.
   ```
   python harness/upgrade.py --remote <원격> --ref main --dry-run
@@ -93,5 +97,6 @@ description: 에이전트 하네스의 실행 환경(Python 3.12+, Git, 선택�
 - **부분 생성물 보호:** 설치·생성 중 실패해도 부분 생성된 폴더를 자동으로 재귀 삭제하지 않는다. 경로와 실패 원인을 알리고 사용자 지시를 기다린다.
 - **기존 파일 보호:** 기존 `docs/PRODUCT.md` 및 `config/*.toml` 을 임의로 덮어쓰지 않는다.
 - **비밀 정보 보호:** 토큰, API 키, 인증 환경변수, 개인 설정 원문을 출력하거나 문서에 복사하지 않는다. `harness/new_project.py` 는 상류 `origin` 주소를 새 저장소의 `upstream` 원격으로 자동 등록할 수 있으므로, 인증정보가 포함된 원격 URL 이 복사되지 않도록 생성 전에 점검한다.
+- **관리 세션 격리:** 상류·관리 대화창에서 소비 저장소의 점검·게이트 명령(`harness/run_gates.py`, `harness/doctor.py` 등)을 대신 실행할 때는 `HARNESS_LIVE_DISABLE=1`(또는 `run_gates.py --no-live`)을 붙여 관리 세션이 소비 저장소 현황판 세션 목록에 섞여 등록되지 않게 한다.
 - **Git 변경 승인:** 커밋(`--commit`), `origin` 등 추가 원격 등록(`git remote add`), `push`, 게시 작업은 각각 사용자의 명시적 요청이 있을 때만 수행한다.
 - **스킬 배치 안내:** `harness/new_project.py` 는 `OWNED_PATHS`(`harness`, `adapters`, `templates`, `config`, `docs`)와 `.gitignore` · `.gitattributes` 만 복사하며 `.agents/skills` · `.claude/skills` 는 자동 복사하지 않는다. 저장소 스킬은 `harness/upgrade.py` 가 `templates/skills/` 에서 동기화하고, 전역 스킬(`harness-install`, `harness-new-repo`)은 사용자 전역 `~/.agents/skills/` 에서 관리한다.

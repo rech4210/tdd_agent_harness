@@ -240,6 +240,33 @@ def resolve_root(sid: str) -> str:
     return _resolve_root_from(low, parents)
 
 
+def is_foreign_session(root: Path, sid: str) -> bool:
+    """AGY 세션(또는 그 루트 대화)이 다른 작업공간(workspace_uris) 소속인지 읽기 전용으로 판정한다.
+
+    DB 에 없거나 workspace_uris 가 비어 있거나 해석 불가하면 안전하게 False 를 돌려준다.
+    """
+    if _disabled():
+        return False
+    low = str(sid or "").strip().lower()
+    if not _UUID_RE.fullmatch(low):
+        return False
+    rows, parents = _load_app_index()
+    root_sid = _resolve_root_from(low, parents)
+    rec = rows.get(root_sid) or rows.get(low)
+    if not rec:
+        return False
+    raw_uris = rec.get("workspace_uris")
+    if not isinstance(raw_uris, str) or not raw_uris.strip():
+        return False
+    try:
+        items = json.loads(raw_uris)
+    except ValueError:
+        return False
+    if not isinstance(items, list) or not any(isinstance(u, str) and u.strip() for u in items):
+        return False
+    return not _workspace_matches(raw_uris, _norm_uri_path(str(root.resolve())))
+
+
 def _query_cli_title(sid: str) -> str | None:
     db = cli_db_path()
     try:

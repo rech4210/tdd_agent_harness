@@ -4,7 +4,7 @@
 
 # AI가 만든 코드, 합쳐도 될까요?
 
-평소처럼 원하는 기능만 편하게 말하세요. 명령어나 테스트 케이스를 일일이 챙길 필요 없습니다.
+평소처럼 원하는 기능만 편하게 말하세요. 명령어나 테스트 케이스를 일일이 챙길 필요 없습니다. 사람의 개입은 최소화하면서, AI가 만든 코드가 커져도 테스트와 구조가 무너지지 않게 뒤에서 지켜 줍니다.
 
 코드를 짠 AI의 말만 믿지 않습니다. **하네스가 대화 밖에서 테스트와 품질 검사를 직접 돌려 확인**하고, 위험하거나 규모가 큰 변경은 **다른 새 AI 세션이 격리된 사본에서 실행해 보며 허점을 한 번 더 잡습니다.** 다 통과했다는 표가 올라오면 합칠지만 정하세요.
 
@@ -126,6 +126,20 @@ source .venv/bin/activate
 | `/harness-refactor` | **명시 호출 전용** — 구조 진단과 `G1`·`G7` 리팩토링을 직접 요청할 때 *(일상 대화에서는 자동 실행되지 않음)* | [SKILL.md](templates/skills/harness-refactor/SKILL.md) |
 
 <details>
+<summary><b>/harness-refactor 실전 적용 사례</b>　Python·JS 프로젝트 2곳 Before / After</summary>
+
+실제 운영 중인 Python·JS 프로젝트 2곳에 `/harness-refactor`를 적용한 실측 결과입니다(기존 동작 100% 보존, 테스트 완화·억제 주석 0건).
+
+| 프로젝트 규모 · 목적 | 핵심 지표 | 적용 전 | 적용 후 | 변화 |
+|:---|:---|---:|---:|:---|
+| **66모듈 앱** *(게이트 회복)* | `G7 xenon` Rank B 모듈 / 대상 B함수 | 2개 / 23개 | **0개 / 0개** | **게이트 회복 · 최대 CC 10→5 (-50%)** |
+| **66모듈 앱** *(게이트 회복)* | `G2` 단위 테스트 / 아키텍처 경계 | 1,026개 / 미닫힘 | **1,026개 / `closed_layers` + 4계층** | **회귀 0건 · 경계 강화** |
+| **95모듈 앱** *(예방적 정리)* | `CC = 10` 함수 / 대형 파일 4개 합산 | 16개 / 2,895줄 | **0개 / 1,482줄** | **상한선 -100% · 길이 -48.8%** |
+| **95모듈 앱** *(예방적 정리)* | `G2` 단위 테스트 / `never_import` 규칙 | 1,308개 / 3개 | **1,314개 / 27개** | **+6 JS 테스트 · +24 순수 강화** |
+
+</details>
+
+<details>
 <summary><b>내부 동작이 궁금하다면</b>　수동 4파일 예제 · 에이전트가 뒤에서 치는 명령 · 게이트 목록</summary>
 
 **① 할 일을 등록합니다.** `specs/shipping/spec.md`에 배송비 규칙을 저장한 뒤 `config/slices.toml` 끝에 작업 한 건(**일감**, `slice`)을 추가합니다.
@@ -244,9 +258,12 @@ python -c "import sys; sys.path.insert(0, 'board'); import board; board.serve('.
 `my-project`에서 에이전트에게 *"상류 `core-v1.0` 기준으로 하네스 업그레이드 미리보기 해 줘"* 라고 시키거나 직접 아래를 실행하세요.
 
 ```bash
+python harness/upgrade.py --remote upstream --check
 python harness/upgrade.py --remote upstream --ref core-v1.0 --dry-run
 python harness/upgrade.py --remote upstream --ref core-v1.0
 ```
+
+새 릴리즈 알림이 필요하면 GitHub 저장소 오른쪽 위 **Watch → Custom → Releases**를 켜 두면 됩니다.
 
 ![내 프로젝트와 하네스 원본 폴더의 구성 및 업데이트 방향](assets/structure.ko.svg)
 
@@ -255,3 +272,5 @@ python harness/upgrade.py --remote upstream --ref core-v1.0
 ## 문서
 
 [하네스 지도](HOW-IT-WORKS.md) · [변경 기록](CHANGELOG.md) · [보안 안내](SECURITY.md) · [기여 안내](CONTRIBUTING.md) · [구조](docs/architecture.md) · [동기화](docs/harness-sync.md) · [위협 모델](docs/threat-model.md)
+
+이 공개 저장소는 내부 개발 저장소에서 59개 자체 검증 스위트(`python tests/selftest_runner.py`)를 통과한 스냅샷을 정제해 올리는 릴리즈 미러입니다.

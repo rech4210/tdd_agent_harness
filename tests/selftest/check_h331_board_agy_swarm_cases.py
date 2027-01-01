@@ -722,6 +722,51 @@ class BoardAgySwarmTests(unittest.TestCase):
                     self.assertEqual({r["lead"]["id"] for r in collapsed}, {root_id})
                     self.assertTrue(any(r.get("wo") == f"agy/{root_id[:8]}" for r in aug))
 
+    def test_is_foreign_session_and_summary_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            top = Path(td)
+            repo = top / "proj-a"
+            other = top / "proj-b"
+            repo.mkdir()
+            other.mkdir()
+            db_path = top / "agy" / "conversation_summaries.db"
+            same_id = "11111111-2222-4333-8444-555555555551"
+            foreign_id = "11111111-2222-4333-8444-555555555552"
+            empty_id = "11111111-2222-4333-8444-555555555553"
+            missing_id = "11111111-2222-4333-8444-555555555554"
+            _make_app_db(
+                db_path,
+                [
+                    (same_id, "로컬대화", 5, "2026-12-30 16:10:00+00:00", json.dumps([repo.resolve().as_uri()]), "CASCADE_RUN_STATUS_IDLE", "", "", 0),
+                    (foreign_id, "외부대화", 5, "2026-12-30 16:10:00+00:00", json.dumps([other.resolve().as_uri()]), "CASCADE_RUN_STATUS_IDLE", "", "", 0),
+                    (empty_id, "미상대화", 5, "2026-12-30 16:10:00+00:00", "[]", "CASCADE_RUN_STATUS_IDLE", "", "", 0),
+                ],
+            )
+            with mock.patch.dict(os.environ, {"HARNESS_AGY_DB": str(db_path)}):
+                board_agy._APP_CACHE.clear()
+                self.assertFalse(board_agy.is_foreign_session(repo, same_id))
+                self.assertTrue(board_agy.is_foreign_session(repo, foreign_id))
+                self.assertFalse(board_agy.is_foreign_session(repo, empty_id))
+                self.assertFalse(board_agy.is_foreign_session(repo, missing_id))
+
+                runs = [
+                    {"ev": "start", "run": "a000000000000001", "ts": "2026-12-30T16:00:00Z", "tool": "run_gates", "role": "gate", "wo": "WO-1", "lead": {"tool": "agy", "id": same_id}},
+                    {"ev": "end", "run": "a000000000000001", "ts": "2026-12-30T16:01:00Z", "status": "ok"},
+                    {"ev": "start", "run": "a000000000000002", "ts": "2026-12-30T16:00:00Z", "tool": "run_gates", "role": "gate", "wo": "WO-2", "lead": {"tool": "agy", "id": foreign_id}},
+                    {"ev": "end", "run": "a000000000000002", "ts": "2026-12-30T16:01:00Z", "status": "ok"},
+                ]
+                summ = board._summary("p", runs, [], NOW, lambda *_: False, project_root=repo)
+                by_id = {s["id"]: s for s in summ["sessions"]}
+                self.assertFalse(by_id[same_id]["foreign"])
+                self.assertTrue(by_id[foreign_id]["foreign"])
+
+                # Running foreign session is not flagged for folding
+                runs_live = [
+                    {"ev": "start", "run": "a000000000000003", "ts": "2026-12-30T16:00:00Z", "tool": "run_gates", "role": "gate", "wo": "WO-2", "lead": {"tool": "agy", "id": foreign_id}, "pid": 42, "pid_started": "x"},
+                ]
+                summ_live = board._summary("p2", runs_live, [], NOW, lambda *_: True, project_root=repo)
+                self.assertFalse(summ_live["sessions"][0]["foreign"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
