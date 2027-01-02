@@ -87,7 +87,7 @@ class TestCoreCliI18n(unittest.TestCase):
         (root / "reports").mkdir(parents=True, exist_ok=True)
         (root / "harness").mkdir(parents=True, exist_ok=True)
         for fn in ("i18n.py", "textio.py", "events.py", "explain.py", "paths.py",
-                   "adapter_loader.py", "flow.py", "step.py", "resume.py", "doctor.py"):
+                   "adapter_loader.py", "card.py", "flow.py", "step.py", "resume.py", "doctor.py"):
             shutil.copy2(ROOT / "harness" / fn, root / "harness" / fn)
         shutil.copy2(ROOT / "harness" / "__init__.py", root / "harness" / "__init__.py") if (ROOT / "harness" / "__init__.py").is_file() else None
         flow_line = 'flow = "build_first"\n' if flow_mode else ""

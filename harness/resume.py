@@ -743,6 +743,12 @@ def main() -> int:
         out(f"{i18n.t('이유', 'Reason')}: {d['reason']}")
         if d.get("next"):
             out(f"{i18n.t('다음', 'Next')}: {d['next']}")
+    if not a.json:
+        try:
+            import flow as _flow  # noqa: PLC0415
+            out(_flow.format_unreviewed_line(_flow.unreviewed_summary(read_events(), ROOT)))
+        except Exception:  # noqa: BLE001
+            pass
     return CODES[d["decision"]]
 
 

@@ -10,7 +10,7 @@
 |:---|:---|
 | 하네스 | `python harness/new_project.py` 생성 (기준 `{{HARNESS_REF}}`), 원격 `upstream` = 하네스 |
 | init | 패키지 `{{PACKAGE}}`, 골격 · 헌법(`.specify/memory/constitution.md`) 생성 |
-| 역할 | `python harness/roles.py --list` 로 프리셋 확인 → 적용 여부 기록 |
+| 역할 | 공통 안내문(`AGENTS.md` · `CLAUDE.md`) 및 `config/agents.toml` 적용 (`python adapters/tools/harness_models.py show` 로 확인) |
 | 커밋 | `--commit` 사용 시 첫 커밋 생성됨 (미사용 시 사람 확인 후 첫 커밋) |
 
 ## 하던 일 / 다음 일
@@ -19,7 +19,7 @@
 1. (사람) 첫 커밋(`--commit` 미사용 시) · `origin` 원격 추가 및 push.
 2. (사람) 환경 설치 · 점검: `python adapters/python/setup_env.py --dry-run` → `python adapters/python/setup_env.py` (`.venv` Python으로 `doctor.py`까지 자동 실행; Windows에서 WSL 없이 시작하려면 `--no-wsl`, macOS/Linux는 `python3`). 수동 재점검은 `.venv\Scripts\python.exe harness/doctor.py` (Windows, `--no-wsl` 사용 시 `HARNESS_DOCTOR_SKIP_WSL=1`) 또는 `.venv/bin/python harness/doctor.py` (macOS/Linux).
 3. (사람) Spec Kit: `specify init --here --force --non-interactive --integration <연동> --ignore-agent-tools` → `specify preset add --dev templates/sdd/preset --priority 1`.
-4. (사람) 역할 프리셋 적용: `python harness/roles.py --preset <이름>` → 첫 슬라이스 배정 `--slice <ID>` (`config/role-state.json` 활성화 저장소는 `--activate --approval-ref <참조>` 사용).
+4. (사람) 모델 설정 확인(선택): `python adapters/tools/harness_models.py show` (또는 `/harness-models`). 옛 역할 프리셋 도구(`roles.py`)는 제거됨.
 5. (lead) 안내 문서(`AGENTS.md` / `CLAUDE.md`) 흐름 1단계부터 진행.
 
 ## 재개 명령

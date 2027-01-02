@@ -44,7 +44,4 @@ jobs:
       - name: Run harness gates
         run: |
           python harness/run_gates.py --role implementer --base "${{ steps.base-commit.outputs.base }}"
-
-      - name: Verify gate evidence
-        run: |
-          python harness/evidence.py check --sha "${{ github.sha }}"
+      # 참고: 옛 증거 검증 도구(evidence.py)는 core-v1.0 에서 제거되었다. run_gates.py 종료 코드로 판정한다.

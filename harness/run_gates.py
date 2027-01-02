@@ -83,18 +83,28 @@ def _decode_proc_bytes(raw: bytes | str | None) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+def _matches_cov_prefix(name: str, prefix: str) -> bool:
+    if os.name == "nt":
+        name = name.lower()
+        prefix = prefix.lower()
+    pref_boundary = prefix.rstrip("/") + "/"
+    return name == prefix or name.startswith(pref_boundary)
+
+
 def coverage_gate(gate: dict) -> tuple[bool, str]:
     path = ROOT / gate["report"]
     if not path.exists():
         return False, f"커버리지 보고서 없음: {gate['report']} (G2 가 먼저 돌아야 한다 — 단독으로 볼 때는 --only G2,G3)"
-    files = ADAPTER.read_coverage(path)  # 정규화: {파일: branches_total · branches_covered · lines_total · lines_covered}
+    try:
+        files = ADAPTER.read_coverage(path)  # 정규화: {파일: branches_total · branches_covered · lines_total · lines_covered}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, LookupError, NotImplementedError) as e:
+        return False, f"커버리지 보고서를 읽을 수 없다 ({gate['report']}): {e}"
     lines, ok = [], True
     for prefix, minimum in gate["min_branch_percent"].items():
         total = covered = stmts = run_stmts = 0
         matched = False
-        pref_boundary = prefix.rstrip("/") + "/"
         for name, data in files.items():
-            if name == prefix or name.startswith(pref_boundary):
+            if _matches_cov_prefix(name, prefix):
                 matched = True
                 total += data["branches_total"]
                 covered += data["branches_covered"]
@@ -121,8 +131,7 @@ def coverage_gate(gate: dict) -> tuple[bool, str]:
         lines.append(f"{prefix}: {pct:.1f}% (기준 {minimum}%) {'통과' if passed else '실패'}")
     if "min_function_percent" in gate:
         for prefix, minimum in gate["min_function_percent"].items():
-            pref_boundary = prefix.rstrip("/") + "/"
-            matched = [(n, d) for n, d in files.items() if n == prefix or n.startswith(pref_boundary)]
+            matched = [(n, d) for n, d in files.items() if _matches_cov_prefix(n, prefix)]
             if not matched:
                 ok = False
                 lines.append(f"{prefix}: 측정 기록 없음 (파일이 없거나 import 되지 않음) → 실패")
@@ -156,6 +165,9 @@ def coverage_gate(gate: dict) -> tuple[bool, str]:
 def architecture_gate(gate: dict) -> tuple[bool, str]:
     """K8: 어댑터가 소스에서 사실(import · 사용 이름 · 동적 접근)을 추출하고, Core 가 설정의 레이어 규칙을 적용한다.
     게이트 설정의 키(only_layers, never_import_from, checks 등)는 architecture.toml 의 값을 덮어쓴다 (슬라이스 범위)."""
+    import_graph_fn = getattr(ADAPTER, "import_graph", None)
+    if not callable(import_graph_fn) or not getattr(ADAPTER, "SUPPORTS_IMPORT_GRAPH", True):
+        return False, "현재 어댑터는 아키텍처 검사를 지원하지 않는다 — config/gates.toml 설정을 확인한다 (H10)"
     if not ARCHITECTURE.exists():
         return False, f"아키텍처 설정 없음: {ARCHITECTURE.relative_to(ROOT).as_posix()}"
     cfg = tomllib.loads(ARCHITECTURE.read_text(encoding="utf-8"))["architecture"]
@@ -165,7 +177,11 @@ def architecture_gate(gate: dict) -> tuple[bool, str]:
     if not pkg.is_dir():
         return False, f"소스 패키지 없음: {pkg.relative_to(ROOT).as_posix()} (Red 상태라면 정상)"
     tops = {d.name for d in pkg.iterdir() if d.is_dir() and not d.name.startswith(("_", "."))}
-    ok, bad = check_architecture(cfg, ADAPTER.import_graph(src), tops)
+    try:
+        graph = import_graph_fn(src)
+    except NotImplementedError as e:
+        return False, f"현재 어댑터는 아키텍처 검사를 지원하지 않는다: {e}"
+    ok, bad = check_architecture(cfg, graph, tops)
     detail = f"위반 {len(bad)}건" + ("\n" + "\n".join(bad[:30]) if bad else "")
     if not ok:
         # WO-H196 F3: 어디를 고치는지 — 레이어 규칙은 사람 소유 설정이다
@@ -179,7 +195,10 @@ def test_report_check(gate: dict) -> tuple[bool, str]:
     path = ROOT / gate["test_report"]
     if not path.exists():
         return False, f"테스트 보고서 없음: {gate['test_report']}"
-    root = ET.parse(path).getroot()
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError, LookupError, ValueError) as e:
+        return False, f"테스트 보고서 XML 파싱 실패 ({gate['test_report']}): {e}"
     # testcase 요소를 직접 센다. 도구마다 testsuite 속성 · 중첩 방식이 달라(도구마다 다름) 속성 합계는 틀릴 수 있다
     cases = list(root.iter("testcase"))
     count = {"tests": len(cases)}

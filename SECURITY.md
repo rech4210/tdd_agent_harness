@@ -6,7 +6,7 @@
 
 ## 작업 현황판 토큰 한도 조회
 
-- **기본값(안전)**: `python -c "import sys; sys.path.insert(0, 'board'); import board; board.serve('.', open_browser=True)"` 는 자격 증명을 읽거나 외부 네트워크로 요청을 보내지 않습니다. 이 PC에 있는 Codex · Claude · AGY 의 로컬 기록(`~/.codex/sessions/rollout-*.jsonl`, `~/.claude/projects/**/*.jsonl`, `~/.gemini/antigravity-cli/brain/**/transcript.jsonl` 등)을 읽기 전용으로 열어 토큰 수(및 세션 제목·질문)만 집계합니다. 대화 내용 원문은 화면에 표시하지 않습니다.
+- **기본값(안전)**: `python board/board.py` 는 자격 증명을 읽거나 외부 네트워크로 요청을 보내지 않습니다. 이 PC에 있는 Codex · Claude · AGY 의 로컬 기록(`~/.codex/sessions/rollout-*.jsonl`, `~/.claude/projects/**/*.jsonl`, `~/.gemini/antigravity-cli/brain/**/transcript.jsonl` 등)을 읽기 전용으로 열어 토큰 수(및 세션 제목·질문)만 집계합니다. 대화 내용 원문은 화면에 표시하지 않습니다.
 - **선택형 실시간 조회(`HARNESS_BOARD_QUOTA_LIVE=1`)**: 이 환경변수를 켜고 현황판을 **새로 시작**했을 때만(이미 실행 중인 서버에는 적용되지 않으므로 종료 후 재시작 필요) 다음 두 동작이 추가됩니다.
   - 로컬 Claude OAuth 토큰을 읽어 `https://api.anthropic.com/api/oauth/usage` 로 한도 조회 요청을 보냅니다(리다이렉트 시 인증 헤더 전달을 차단하며 토큰 원문은 응답·로그에 남기지 않습니다).
   - 로컬 `agy usage --json` CLI를 실행해 Gemini (AGY) 한도를 조회합니다.

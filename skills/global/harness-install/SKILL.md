@@ -29,18 +29,18 @@ description: 에이전트 하네스의 실행 환경(Python 3.12+, Git, 선택�
 - 상류 자신에 `harness/upgrade.py` 나 `harness/new_project.py` 를 실행하지 않는다.
 - 상류 내부 경로를 새 프로젝트 대상 폴더로 삼지 않는다.
 - 점검만 원하면: `python harness/doctor.py` (Windows는 `py -3.12 harness/doctor.py`)
-- 전역 현황판 실행이 필요하면 (`board/board.py` 는 `__main__` 진입점이 없으므로 `serve()` 를 직접 호출한다):
+- 전역 현황판 실행이 필요하면:
   ```
-  python -c "import sys; sys.path.insert(0, 'board'); import board; board.serve('.', open_browser=False)"
+  python board/board.py --no-open
   ```
-  (Windows는 `py -3.12`, 브라우저를 함께 열려면 `open_browser=True` 로 바꾼다.)
+  (Windows는 `py -3.12`, 브라우저를 함께 열려면 `--no-open` 을 뺀다.)
 - 새 소비 저장소를 만들려면: `harness-new-repo` 스킬로 안내한다.
 
 ### B. 기존 소비 저장소인 경우
 `harness/UPSTREAM` 또는 `harness/upgrade.py` 가 있으면 기존 소비 저장소다.
 
 - `harness/new_project.py` 를 다시 실행하지 않는다. 반드시 업그레이드 경로를 사용한다.
-- **최신 버전 확인(읽기 전용):** 네트워크를 한 번만 조회해 `fetch`·파일 변경 없이 최신 `core-v*` 태그와 `harness/UPSTREAM` 을 비교한다:
+- **최신 버전 확인(읽기 전용):** 네트워크를 한 번만 조회해 `fetch`·파일 변경 없이 최신 `core-v*` 태그·대상 브랜치 커밋과 `harness/UPSTREAM` 을 비교한다:
   ```
   python harness/upgrade.py --remote <원격> --check
   ```
@@ -55,7 +55,7 @@ description: 에이전트 하네스의 실행 환경(Python 3.12+, Git, 선택�
   ```
   (끝에서 빈 설정 자리 안내가 나오면 먼저 `python adapters/tools/harness_models.py slots` 로 미리보기를 보여 주고, 사용자 확인 후에만 `--config-slots yes` 또는 `python adapters/tools/harness_models.py slots --apply` 를 사용한다.)
 - **소유 경계 안내:**
-  - 하네스 소유(`harness/`, `adapters/`, `templates/` — 상류 3개 경로 기준 93개 파일, 소비 저장소의 `harness/UPSTREAM` 포함 시 94개): 상류 기준으로 추가·갱신되며, 직전 `harness/UPSTREAM` 에만 있던 상류 삭제 파일은 자동 정리된다.
+  - 하네스 소유(`harness/`, `adapters/`, `templates/` 및 `harness/UPSTREAM`): 상류 기준으로 추가·갱신되며, 직전 `harness/UPSTREAM` 에만 있던 상류 삭제 파일은 자동 정리된다.
   - 프로젝트 소유(`config/`, `src/`, `tests/`, `reports/`, 사용자가 작성·수정한 `docs/PRODUCT.md` 및 상류 문서 복사본): 덮어쓰지 않고 보존한다.
   - 업그레이드는 커밋하지 않는다. 변경 내용을 사용자가 확인한 뒤 커밋한다.
 
@@ -99,4 +99,4 @@ description: 에이전트 하네스의 실행 환경(Python 3.12+, Git, 선택�
 - **비밀 정보 보호:** 토큰, API 키, 인증 환경변수, 개인 설정 원문을 출력하거나 문서에 복사하지 않는다. `harness/new_project.py` 는 상류 `origin` 주소를 새 저장소의 `upstream` 원격으로 자동 등록할 수 있으므로, 인증정보가 포함된 원격 URL 이 복사되지 않도록 생성 전에 점검한다.
 - **관리 세션 격리:** 상류·관리 대화창에서 소비 저장소의 점검·게이트 명령(`harness/run_gates.py`, `harness/doctor.py` 등)을 대신 실행할 때는 `HARNESS_LIVE_DISABLE=1`(또는 `run_gates.py --no-live`)을 붙여 관리 세션이 소비 저장소 현황판 세션 목록에 섞여 등록되지 않게 한다.
 - **Git 변경 승인:** 커밋(`--commit`), `origin` 등 추가 원격 등록(`git remote add`), `push`, 게시 작업은 각각 사용자의 명시적 요청이 있을 때만 수행한다.
-- **스킬 배치 안내:** `harness/new_project.py` 는 `OWNED_PATHS`(`harness`, `adapters`, `templates`, `config`, `docs`)와 `.gitignore` · `.gitattributes` 만 복사하며 `.agents/skills` · `.claude/skills` 는 자동 복사하지 않는다. 저장소 스킬은 `harness/upgrade.py` 가 `templates/skills/` 에서 동기화하고, 전역 스킬(`harness-install`, `harness-new-repo`)은 사용자 전역 `~/.agents/skills/` 에서 관리한다.
+- **스킬 배치 안내:** `harness/new_project.py` 는 새 저장소 생성 시 프로젝트 스킬(`templates/skills/*`)을 `.agents/skills/` 와 `.claude/skills/` 에 자동 설치하며, 이후에는 `harness/upgrade.py` 가 수정되지 않은 프로젝트 스킬을 동기화한다. 전역 스킬(`harness-install`, `harness-new-repo`)은 복사하지 않으며 사용자 전역 `~/.agents/skills/` 에서 관리한다.

@@ -136,8 +136,23 @@ def _print_remote_error(action: str, remote: str, ref: str, stderr: str) -> None
         )
 
 
+_OID_RE = re.compile(r"^[0-9a-fA-F]{4,64}$")
+
+
+def _is_ancestor(ancestor: str, descendant: str) -> bool | None:
+    """로컬 git 객체만으로 조상 관계를 확인한다 (네트워크 · 파일 쓰기 없음). 알 수 없으면 None."""
+    if not (_OID_RE.fullmatch(ancestor) and _OID_RE.fullmatch(descendant)):
+        return None
+    res = git("merge-base", "--is-ancestor", ancestor, descendant)
+    if res.returncode == 0:
+        return True
+    if res.returncode == 1:
+        return False
+    return None
+
+
 def check_upstream_update(remote: str, ref: str) -> int:
-    """fetch 나 파일 변경 없이 git ls-remote 로 상류 최신 버전 · 커밋만 확인한다."""
+    """fetch 나 파일 변경 없이 git ls-remote 와 로컬 조상 검사로 상류 최신 버전 · 커밋만 확인한다."""
     res = git(
         "ls-remote",
         remote,
@@ -152,6 +167,7 @@ def check_upstream_update(remote: str, ref: str) -> int:
         return 1
     refs, tags = _parse_ls_remote(res.stdout)
     current = RECORD.read_text(encoding="utf-8").strip() if RECORD.exists() else ""
+    cur_txt = current[:10] if current else "기록 없음"
     label = _remote_label(remote)
     ref_oid = refs.get(f"refs/heads/{ref}") or tags.get(ref) or (refs.get("HEAD") if ref == "HEAD" else "")
 
@@ -166,9 +182,22 @@ def check_upstream_update(remote: str, ref: str) -> int:
             print(f"최신 버전입니다: {latest_tag} ({latest_oid[:10]})")
             if ref_oid and ref_oid != latest_oid:
                 print(f"참고: {ref} 최신 커밋은 {ref_oid[:10]} 입니다")
-        else:
-            cur_txt = current[:10] if current else "기록 없음"
+        elif current and _is_ancestor(latest_oid, current) is True:
+            print(f"최신 상태입니다: {cur_txt} ({latest_tag} {latest_oid[:10]} 이후 커밋)")
+            if ref_oid and ref_oid != current:
+                print(f"참고: {ref} 최신 커밋은 {ref_oid[:10]} 입니다")
+        elif current and _is_ancestor(current, latest_oid) is True:
             print(f"새 버전이 있습니다: {latest_tag} ({latest_oid[:10]}) — 현재: {cur_txt}")
+            print(f"미리보기: python harness/upgrade.py --remote {label} --ref {latest_tag} --dry-run")
+        elif current and ref_oid and current == ref_oid:
+            print(f"최신 상태입니다: {ref} ({ref_oid[:10]}) — 최신 태그 {latest_tag} ({latest_oid[:10]})")
+        else:
+            print(
+                f"로컬 UPSTREAM({cur_txt})과 원격 {latest_tag} ({latest_oid[:10]})가 다릅니다 "
+                "(선후 관계 미확인 — fetch 없음)"
+            )
+            if ref_oid and ref_oid != latest_oid:
+                print(f"참고: {ref} 최신 커밋은 {ref_oid[:10]} 입니다")
             print(f"미리보기: python harness/upgrade.py --remote {label} --ref {latest_tag} --dry-run")
         return 0
 
@@ -177,9 +206,16 @@ def check_upstream_update(remote: str, ref: str) -> int:
         return 1
     if current and current == ref_oid:
         print(f"최신 상태입니다: {ref} ({ref_oid[:10]})")
-    else:
-        cur_txt = current[:10] if current else "기록 없음"
+    elif current and _is_ancestor(ref_oid, current) is True:
+        print(f"최신 상태입니다: {cur_txt} ({ref} {ref_oid[:10]} 이후 커밋)")
+    elif current and _is_ancestor(current, ref_oid) is True:
         print(f"상류 업데이트가 있습니다: {ref} ({ref_oid[:10]}) — 현재: {cur_txt}")
+        print(f"미리보기: python harness/upgrade.py --remote {label} --ref {ref} --dry-run")
+    else:
+        print(
+            f"로컬 UPSTREAM({cur_txt})과 원격 {ref} ({ref_oid[:10]})가 다릅니다 "
+            "(선후 관계 미확인 — fetch 없음)"
+        )
         print(f"미리보기: python harness/upgrade.py --remote {label} --ref {ref} --dry-run")
     return 0
 
@@ -252,19 +288,19 @@ def check_role_state_discrepancy(root: Path, dry_run: bool = False):
                         return
                     errs = rest
                 else:
-                    print("자동 갱신이 거부됨. 사유가 진행 중 실행 · 남은 journal 이면 정리한 뒤 "
-                          "`python harness/roles.py --refresh-docs` 로 다시 시도하고, 그 밖의 사유면 아래 안내를 따르십시오.")
+                    print("자동 갱신이 거부됨. 사유가 진행 중 실행 · 남은 journal 이면 확인 후 정리하십시오 "
+                          "(옛 역할 관리 도구 roles.py 는 제거됨).")
             print("\n[알림] 상류 업그레이드로 인한 역할 상태 불일치 감지:")
             for e in errs:
                 print(f"  - {e}")
             if approval_keys:
                 print(f"승인 필요한 변경: {', '.join(approval_keys)}")
-            print("승인된 절차로 역할 상태 갱신이 필요합니다:")
-            print("  python harness/roles.py --check")
-            print("  python harness/roles.py --preset <프리셋> --activate --approval-ref <참조>")
+            print("옛 역할 관리 도구(roles.py)는 제거되었습니다. 현재 환경과 설정을 다음 명령으로 확인하십시오:")
+            print("  python harness/doctor.py")
+            print("  python adapters/tools/harness_models.py show")
     except Exception as e:
         print(f"\n[알림] 역할 상태 검사 실패: {e}")
-        print("  python harness/roles.py --check 로 확인하십시오")
+        print("  python harness/doctor.py 로 현재 상태를 확인하십시오 (옛 roles.py 는 제거됨)")
 
 
 def check_rules_update(root: Path, target: str | None = None, dry_run: bool = False) -> None:

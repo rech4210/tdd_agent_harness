@@ -976,7 +976,7 @@ def main(argv: list[str] | None = None) -> int:
             print("인자 오류: --model · --effort · --fallback 에는 --agent 가 필요하다", file=sys.stderr)
             return 2
         if args.agent not in cfg["agents"]:
-            print(f"거부: 에이전트 '{args.agent}' 가 등록되어 있지 않다 — 새 에이전트 등록(family)은 승인 절차(roles.py)로 한다",
+            print(f"거부: 에이전트 '{args.agent}' 가 등록되어 있지 않다 — config/agents.toml 에 직접 등록한다 (옛 roles.py 는 제거됨)",
                   file=sys.stderr)
             return 1
         upd: dict[str, object | None] = {}

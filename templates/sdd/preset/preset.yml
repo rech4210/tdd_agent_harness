@@ -35,7 +35,7 @@ provides:
     - type: "command"
       name: "speckit.constitution"
       file: "commands/speckit.constitution.md"
-      description: "config/*.toml 단일 권위를 보호하고 constitution.py 생성을 안내하는 constitution 차단 명령"
+      description: "config/*.toml 단일 권위를 보호하고 헌법 직접 편집을 차단하는 constitution 명령"
       replaces: "speckit.constitution"
       strategy: "replace"
 

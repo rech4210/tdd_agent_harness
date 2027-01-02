@@ -1,3 +1,4 @@
+# 참고: 아래 주석의 GA·G0·G3·G6·잠금 예시는 옛 절차 설명이며, 기본 build_first 흐름의 자동 검사나 차단을 보장하지 않습니다.
 # 일감 목록 (프로젝트 소유). 일감 등록은 리드가 한다. 계약 잠금(locked)과 검사를 느슨하게 하는 override · skip 은 사람만 정한다 (H10).
 #
 # 사용: python harness/run_gates.py --role implementer --base <base> --wo WO-01 --slice WO-01

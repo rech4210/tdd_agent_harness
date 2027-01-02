@@ -1,6 +1,31 @@
 # {{PROJECT}}
 
-agent-harness(TDD 하네스 + Spec Kit SDD)로 만드는 프로젝트. 패키지: `{{PACKAGE}}`. 하네스 기준: `{{HARNESS_REF}}` ({{DATE}} 생성).
+## 무엇인가
+
+<이 프로젝트가 하는 일을 한두 문장으로 적는다.> 패키지: `{{PACKAGE}}`. 하네스 기준: `{{HARNESS_REF}}` ({{DATE}} 생성).
+
+## 설치 (Python 3.12+)
+
+```sh
+python adapters/python/setup_env.py --dry-run
+python adapters/python/setup_env.py
+```
+
+Windows에서 WSL2를 쓰지 않으면 두 명령 모두 끝에 `--no-wsl`을 붙인다 (macOS/Linux는 `python3`).
+
+## 켜기
+
+<실행 명령 또는 개발 서버 시작 방법을 적는다.>
+
+## 막힐 때
+
+- 환경 점검: `.venv\Scripts\python.exe harness/doctor.py` (Windows) · `.venv/bin/python harness/doctor.py` (macOS/Linux)
+- 진행 상태 확인: `python harness/resume.py` · `python harness/step.py --slice <ID>`
+- 최근 상태 · 다음 일: `docs/HANDOFF.md`
+
+---
+
+## 하네스 문서 안내
 
 | 먼저 읽기 | 내용 |
 |:---|:---|

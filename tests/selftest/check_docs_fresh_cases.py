@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
 import subprocess
 import sys
@@ -289,6 +290,38 @@ def main() -> int:
         write(r, "public/export.toml", config.replace('"zzforbid"', '"zzforbid", "legacy_review_route"'))
         other = scan(line)
         case("D13b 호환 상수 줄에서 다른 금지어는 계속 검사", other == 1, f"rc={other}")
+
+        # D14: 실행 명령이 없는 harness/*.py · adapters/**/*.py · board/*.py 를 가리키지 않는지 상시 검사
+        scan_dirs = ("templates", "docs", "public", "skills", "harness", "adapters", "board")
+        cmd_re = re.compile(
+            r"(?:python3?|py\s+-3(?:\.\d+)?)\s+(?:-\S+\s+)*((?:harness|board)/[A-Za-z0-9_/-]+\.py|adapters/[A-Za-z0-9_/-]+\.py)\b"
+        )
+        exempt_files = {"harness/run_gates.py", "public/CHANGELOG.md"}
+        hist_re = re.compile(r"(?:제거|옛\s*절차|legacy|retired|historical|호환)", re.IGNORECASE)
+        dead_hits: list[str] = []
+        for d in scan_dirs:
+            dp = ROOT / d
+            if not dp.is_dir():
+                continue
+            for fp in sorted(dp.rglob("*")):
+                if not fp.is_file() or fp.suffix not in {".py", ".md", ".yml", ".yaml", ".toml"}:
+                    continue
+                rel = fp.relative_to(ROOT).as_posix()
+                if rel in exempt_files:
+                    continue
+                try:
+                    txt = fp.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+                for lineno, line in enumerate(txt.splitlines(), 1):
+                    if hist_re.search(line):
+                        continue
+                    for m in cmd_re.finditer(line):
+                        target = m.group(1)
+                        if not (ROOT / target).is_file():
+                            dead_hits.append(f"{rel}:{lineno}: {target}")
+        case("D14 문서 · 템플릿 · 스크립트의 실행 명령이 존재하지 않는 harness/adapters/board 스크립트를 가리키지 않는다",
+             not dead_hits, "; ".join(dead_hits[:10]))
 
         t0 = time.perf_counter()
     finally:

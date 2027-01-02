@@ -83,7 +83,8 @@ def format_slices_section(
     omit_mutation_config: bool = False,
 ) -> str:
     adapter = load_adapter()
-    mutation_config = {} if omit_mutation_config else adapter.mutation_config_draft(files, tests)
+    draft_fn = getattr(adapter, "mutation_config_draft", None)
+    mutation_config = {} if omit_mutation_config or not callable(draft_fn) else draft_fn(files, tests)
 
     lines = [
         f"[slice.{slice_id}]",
@@ -359,7 +360,7 @@ def main() -> int:
 
         chk = role_state.check(ROOT)
         if chk != 0:
-            print("오류: 활성 역할 상태 정합성 검사 실패 (roles.py --check 확인 필요)", file=sys.stderr)
+            print("오류: 활성 역할 상태 정합성 검사 실패 (config/role-state.json 확인 필요 — 옛 roles.py 는 제거됨)", file=sys.stderr)
             return 2
 
     asg_data: dict = {}
@@ -389,7 +390,7 @@ def main() -> int:
         defaults = state_data.get("default_assignments", {})
         assign_sec, implementer = format_assignments_from_defaults(args.slice, defaults)
     else:
-        sys.stderr.write("안내: 활성 역할 상태(config/role-state.json)가 아직 없어 기존 슬라이스 배정을 참고합니다 (roles.py --preset 으로 활성화 가능).\n")
+        sys.stderr.write("안내: 활성 역할 상태(config/role-state.json)가 없어 기존 슬라이스 배정을 참고합니다 (옛 roles.py 는 제거됨).\n")
         last_slice = list(asg_data.values())[-1] if asg_data else None
         assign_sec, implementer = format_assignments_section(args.slice, last_slice)
 

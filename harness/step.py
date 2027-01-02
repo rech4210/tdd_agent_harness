@@ -29,7 +29,20 @@ def main() -> int:
     args = ap.parse_args(raw_argv)
     i18n.set_lang(args.lang)
     try:
-        return flow.step_view(args.slice, flow.wo_of(args.slice), read_events(), args.json, args.check)
+        try:
+            events = read_events()
+        except (ValueError, OSError) as e:
+            raise flow.Stop(i18n.t(
+                f"원장(reports/events.jsonl)을 읽을 수 없다: {e}",
+                f"Cannot read event ledger (reports/events.jsonl): {e}",
+            )) from e
+        rc = flow.step_view(args.slice, flow.wo_of(args.slice), events, args.json, args.check)
+        if not args.json:
+            try:
+                print(flow.format_unreviewed_line(flow.unreviewed_summary(events)))
+            except Exception:  # noqa: BLE001
+                pass
+        return rc
     except flow.Stop as e:
         print(f"{i18n.t('멈춤', 'Stopped')}: {e}", file=sys.stderr)
         return 2

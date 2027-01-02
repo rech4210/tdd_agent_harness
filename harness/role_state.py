@@ -1492,7 +1492,7 @@ def refresh_template_docs(root: Path, dry_run: bool = False) -> int:
         with lock_cm:
             journal = _get_git_lock_dir(root) / "role-transition-journal.json"
             if journal.is_file():
-                raise ValueError("남은 역할 전환 journal 이 있습니다. 먼저 roles.py --activate --recover 로 복구하십시오")
+                raise ValueError("남은 역할 전환 journal 이 있습니다. 옛 역할 전환 도구(roles.py)는 제거되었으므로 journal 파일을 확인해 수동으로 정리하십시오")
             check_no_active_executions(root)
             state_b = state_path.read_bytes()
             state = json.loads(state_b.decode("utf-8"))
@@ -1504,7 +1504,7 @@ def refresh_template_docs(root: Path, dry_run: bool = False) -> int:
             if approval_keys:
                 print(f"승인 필요한 변경: {', '.join(approval_keys)}")
                 print("역할 · 모델 · 배정의 근거가 바뀌었으므로 승인 절차로 다시 활성화해야 합니다:")
-                print(f"  python harness/roles.py --preset {preset_name} --activate --approval-ref <참조>")
+                print(f"  (옛 역할 활성화 도구 roles.py 는 제거됨 — 프리셋 '{preset_name}' 의 config/role-state.json · config/agents.toml 설정을 직접 확인하십시오)")
                 return 1
 
             preset_dir = root / "templates" / "roles" / preset_name

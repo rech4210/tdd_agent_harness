@@ -19,6 +19,10 @@
 | **모델 벤치마크** | SWE-bench · Inspect AI · Promptfoo | 문제집으로 모델 자체의 성능을 채점함 |
 | **`tdd_agent_harness`** | **이 프로젝트** | **쓰던 코딩 에이전트가 만든 코드를 대화 밖 테스트·구조 검사·새 세션 격리 검토로 검증함** |
 
+- **맞는 사람**: 에이전트에게 말로 기능을 시키되, 합치기 전에 **실제로 돌려 본 근거와 아직 못 해 본 한계**를 결과 카드 한 장으로 받고 싶은 사람
+- **사실상 필요한 것**: 격리 실행 검토(`--probe`)와 하루치 즉석 검토(`flow.py spot`)가 핵심이므로 **로컬 Codex CLI가 사실상 필요**합니다 *(없어도 `verify`의 자동 테스트·정적 검사는 변경 크기와 관계없이 돌며, 큰/위험 변경의 `close`만 검토 누락으로 막힘)*
+- **아직 안 되는 것**: **`new_project.py`로 만든 새 프로젝트만 정식 지원**(기존 프로젝트 폴더 자동 편입·무설치 부착 미지원, 기본 생성은 Python 3.12+ 기준이며 타 언어는 생성 뒤 `generic` 어댑터 수동 설정) · 실제 운영 서버·유료 외부 API·화면 미감은 대신 보장하지 않음
+
 ## 1. 어떻게 지키나요?
 
 ![젬쨩이 배송비 3,000원이 찍힌 영수증을 내밉니다. “5만 원부터 무료라며?”](assets/gem-shipping.ko.webp)
@@ -37,7 +41,19 @@
 | **2 · 코딩 에이전트** | 프로젝트 규칙(`AGENTS.md`)에 따라 핵심 동작과 실패 경계(50,000원 등)를 테스트로 짜고 커밋합니다. |
 | **3 · 새 검토 세션** | 고위험이거나 작은 수정 범위를 넘어서는 변경이면 **아예 다른 새 세션**이 별도 사본에서 코드를 직접 돌려 보고 놓친 구멍을 짚습니다. *(작고 안전한 수정은 생략)* |
 | **4 · 하네스 검사** | 에이전트 대화 밖에서 테스트와 코드 규칙을 직접 돌립니다. 실패하거나 건너뛰거나 실행된 테스트가 0건이면 완료 처리가 막힙니다. |
-| **5 · 내 결정** | 통과 결과와 남은 쟁점만 보고 합칠 시점을 정합니다. |
+| **5 · 내 결정** | 통과 결과와 남은 쟁점만 보고 합칠 시점을 정합니다. *(기본은 현재 브랜치에 태그만 남기므로, 별도 병합 전 검토가 필요하면 작업 브랜치를 먼저 만듭니다.)* |
+
+### 실제로 잡아낸 문제 3가지
+
+1. **백그라운드 작업 누락 종료**: 대체 조회 경로의 날짜 형식 불일치로 실행 중 작업 4개를 놓치던 결함을 격리 실행 검토가 잡아냈습니다.
+2. **꺼진 방어 기능이 켜짐으로 표시**: 봇 방어 기본값이 꺼져 있어도 관리자 화면에 켜짐으로 보이고 미차단 요청까지 차단 통계에 잡히던 문제를 `flow.py spot` 첫 묶음(4분)에서 찾아냈습니다.
+3. **시험이 통과하던 빈틈 2곳**: 연속 클릭 콤보 점수가 클릭 수로 부풀고, 클릭 직후 새로고침 시 전송이 유실돼도 기존 시험이 모두 통과하던 구멍을 새 세션 검토가 잡아 보강했습니다.
+
+### 작업이 끝나면 나오는 4칸 결과 카드
+
+검토할 제품 파일이 있는 작업 종료(`flow.py close`)나 즉석 검토(`flow.py spot`)가 끝나면 **바뀐 것 · 직접 해 본 것(찾은 것) · 못 해 본 것 · 정할 것** 네 칸 요약이 터미널과 오프라인 단일 HTML(`reports/card.html`)로 함께 나옵니다. 노란 **`못 해 본 것`** 칸은 절대 비워 두지 않습니다. *(제외 대상 문서·설정만 바뀐 `spot`은 새 카드를 만들지 않고 종료합니다.)*
+
+![결과 카드: 바뀐 것, 찾은 것, 못 해 본 것, 정할 것 네 칸 요약](assets/result-card.ko.png)
 
 <details>
 <summary>전체 흐름도와 실패했을 때 되돌아가는 경로 보기</summary>
@@ -51,7 +67,7 @@
 이 저장소(`tdd_agent_harness`)를 받아 평소 쓰는 코딩 에이전트(Codex · Claude · Antigravity 등)로 열고 한 줄만 시키세요. *(전역 스킬 `/harness-new-repo`를 등록해 두면 어느 폴더에서나 바로 부를 수 있습니다.)*
 
 ```text
-이 하네스로 옆 폴더 ../my-project에 새 Python 프로젝트(my_project) 만들어 주고 환경까지 준비해 줘.
+이 하네스로 옆 폴더 ../my-project에 새 Python 프로젝트(my_project) 만들어 주고 첫 커밋과 환경 준비까지 해 줘.
 ```
 
 ![젬쨩이 양손에 폴더를 하나씩 들고 묻습니다. “어느 거 찾는데?”](assets/gem-folders.ko.webp)
@@ -95,8 +111,9 @@ source .venv/bin/activate
 
 </details>
 
-> [!NOTE]
-> **독립 AI 검토(선택)**: 새 세션 격리 검토(`--probe`)에는 로컬 Codex CLI가 필요합니다(`--agent claude` 지정 시 Claude CLI 추가). Codex CLI가 없어도 작고 단순한 작업의 필수 검사는 그대로 돌아갑니다.
+> [!IMPORTANT]
+> **Codex CLI가 사실상 필요합니다**: 이 프로젝트의 핵심 가치인 새 세션 격리 검토(`--probe`)와 즉석 범위 검토(`flow.py spot`)는 로컬 **Codex CLI** 샌드박스 안에서 돌아갑니다(`--agent claude` 지정 시 검토자는 Claude 한 세션이 맡고 Codex CLI는 실행 격리에 쓰임). Codex CLI가 없어도 로컬 자동 검사(`flow.py verify`)는 변경 크기와 관계없이 실행되지만, 큰 변경·위험 변경은 검토 기록 없이 `flow.py close`를 통과하지 못합니다.
+> 새로 만든 프로젝트에서 Python 외 다른 언어(JS/TS·Go·Rust·Java 등)를 쓸 때는 `config/gates.toml`(사람 승인 설정)에서 `adapter = "generic"`을 지정하고 시험 명령·JUnit XML 보고서 경로를 맞추며 Python 전용 `G1`·`G7`·JSON 커버리지 설정을 조정해야 합니다 *(정적 `G1` import 그래프 미지원)*.
 
 ## 3. 첫 기능 만들기
 
@@ -111,6 +128,14 @@ source .venv/bin/activate
 ![검사표를 읽는 젬쨩. “다 통과했어. 합칠지는 네가 정해.”](assets/gem-workflow.ko.webp)
 
 검토 세션이 수정 요청을 내더라도 에이전트가 합치기 전 지적만 고쳐 기록하고 바로 필수 검사로 넘어가므로 같은 검토를 되풀이하지 않습니다.
+
+**일감 등록 없이 오늘 한 거만 바로 검토하고 싶다면** 평소 말하듯 한 줄만 시키세요.
+
+```text
+오늘 한 거 검토해 줘.
+```
+
+`flow.py spot`이 하네스·문서·잠금 파일을 빼고 인증·업로드·저장·삭제·공개 범위·외부 전송에 닿은 위험 파일부터 기본 최대 3묶음(옵션으로 확대·해제 가능)만 골라 돌려 봅니다. 남은 항목은 터미널에 `"아직 안 봄"` 목록(파일명 최대 20개)으로, 결과 카드 **`못 해 본 것`** 칸에는 파일·줄·묶음 수로 남깁니다.
 
 ### 쓰다 보면 찾게 되는 스킬 6가지
 
@@ -128,7 +153,7 @@ source .venv/bin/activate
 <details>
 <summary><b>/harness-refactor 실전 적용 사례</b>　Python·JS 프로젝트 2곳 Before / After</summary>
 
-실제 운영 중인 Python·JS 프로젝트 2곳에 `/harness-refactor`를 적용한 실측 결과입니다(기존 동작 100% 보존, 테스트 완화·억제 주석 0건).
+실제 운영 중인 Python·JS 프로젝트 2곳에 `/harness-refactor`를 적용한 실측 결과입니다(기존 단위 시험 통과 유지, 테스트 완화·억제 주석 0건).
 
 | 프로젝트 규모 · 목적 | 핵심 지표 | 적용 전 | 적용 후 | 변화 |
 |:---|:---|---:|---:|:---|
@@ -142,7 +167,7 @@ source .venv/bin/activate
 <details>
 <summary><b>내부 동작이 궁금하다면</b>　수동 4파일 예제 · 에이전트가 뒤에서 치는 명령 · 게이트 목록</summary>
 
-**① 할 일을 등록합니다.** `specs/shipping/spec.md`에 배송비 규칙을 저장한 뒤 `config/slices.toml` 끝에 작업 한 건(**일감**, `slice`)을 추가합니다.
+**① 할 일을 등록합니다.** 기본은 현재 브랜치(`main`)에 태그만 남기므로 별도 병합 전 검토가 필요하면 먼저 작업 브랜치를 만드세요. `specs/shipping/spec.md`에 배송비 규칙을 저장한 뒤 `config/slices.toml` 끝에 작업 한 건(**일감**, `slice`)을 추가합니다.
 
 ```toml
 [slice.WO-01]
@@ -196,6 +221,7 @@ git commit -m "Implement shipping fee and test threshold"
 |---|---|
 | 진행 중인 일감 · 다음 명령 확인 | `python harness/resume.py` · `python harness/step.py --slice WO-01` |
 | 새 세션 검토가 필요할 때 | `python harness/flow.py review --slice WO-01 --agent codex` |
+| 일감 없이 커밋 범위 즉석 검토 | `python harness/flow.py spot --since <기준>` |
 | 필수 검사를 돌릴 때 | `python harness/flow.py verify --slice WO-01` |
 | 통과한 일감을 닫을 때 | `python harness/flow.py close --slice WO-01` |
 | 모델·인계 보조 명령 | `python adapters/tools/harness_models.py show` · `python adapters/tools/handoff.py make` |
@@ -226,7 +252,7 @@ git commit -m "Implement shipping fee and test threshold"
 `tdd_agent_harness` 폴더에서 에이전트에게 *"현황판 열어 줘"* 라고 말하거나 아래 명령으로 띄웁니다.
 
 ```bash
-python -c "import sys; sys.path.insert(0, 'board'); import board; board.serve('.', open_browser=True)"
+python board/board.py
 ```
 
 <details>
@@ -255,13 +281,20 @@ python -c "import sys; sys.path.insert(0, 'board'); import board; board.serve('.
 <details>
 <summary>이미 만든 프로젝트에 하네스 업데이트 적용하기</summary>
 
-`my-project`에서 에이전트에게 *"상류 `core-v1.0` 기준으로 하네스 업그레이드 미리보기 해 줘"* 라고 시키거나 직접 아래를 실행하세요.
+`my-project`에서 에이전트에게 *"상류 최신 main 기준으로 하네스 업그레이드 미리보기 해 줘"* 라고 시켜 변경 목록을 확인한 뒤, 승인하고 적용하세요.
 
 ```bash
+# 1) 미리보기만 (파일 변경 없음)
+python harness/upgrade.py --remote upstream --ref main --dry-run
+
+# 2) 미리보기 확인 후 실제 적용
+python harness/upgrade.py --remote upstream --ref main
+
+# 3) main 업그레이드 이후부터 지원되는 읽기 전용 버전 확인
 python harness/upgrade.py --remote upstream --check
-python harness/upgrade.py --remote upstream --ref core-v1.0 --dry-run
-python harness/upgrade.py --remote upstream --ref core-v1.0
 ```
+
+*(특정 릴리즈 태그로 고정하려면 `main` 대신 `core-v1.0`을 넣습니다. `--check`는 `core-v1.0` 태그 이후 추가된 기능입니다.)*
 
 새 릴리즈 알림이 필요하면 GitHub 저장소 오른쪽 위 **Watch → Custom → Releases**를 켜 두면 됩니다.
 
@@ -273,4 +306,4 @@ python harness/upgrade.py --remote upstream --ref core-v1.0
 
 [하네스 지도](HOW-IT-WORKS.md) · [변경 기록](CHANGELOG.md) · [보안 안내](SECURITY.md) · [기여 안내](CONTRIBUTING.md) · [구조](docs/architecture.md) · [동기화](docs/harness-sync.md) · [위협 모델](docs/threat-model.md)
 
-이 공개 저장소는 내부 개발 저장소에서 59개 자체 검증 스위트(`python tests/selftest_runner.py`)를 통과한 스냅샷을 정제해 올리는 릴리즈 미러입니다.
+이 공개 저장소는 내부 개발 저장소에서 62개 자체 검증 스위트(`python tests/selftest_runner.py`)를 통과한 스냅샷을 정제해 올리는 릴리즈 미러입니다.

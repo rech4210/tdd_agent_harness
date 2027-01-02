@@ -19,6 +19,10 @@ Despite “harness” in the name, this is not an agent runtime or multi-agent S
 | **Eval harnesses** | SWE-bench · Inspect AI · Promptfoo | Benchmark model capability on offline test suites |
 | **`tdd_agent_harness`** | **This project** | **Verifies code from your existing agent via out-of-chat tests, static gates, and isolated fresh-session review** |
 
+- **Best for**: people who prompt coding agents in plain language and want a one-card summary of **what was actually run and what could not be verified** before merging
+- **Practically required**: **local Codex CLI** drives isolated fresh-session probing (`--probe`) and ad-hoc range review (`flow.py spot`) *(without it, `verify` still runs local test and static gates regardless of size, while `close` blocks large or risky edits lacking review)*
+- **Not yet supported**: **officially supports new projects created via `new_project.py` only** (no automatic adoption or zero-install attachment for existing folders; default scaffolding targets Python 3.12+, while other languages require manual `generic` adapter setup after creation) · does not guarantee live production servers, paid external APIs, or visual polish
+
 ## 1. How it works
 
 ![Gem shows a ₩3,000 shipping fee on a ₩50,000 order. “Free shipping at ₩50,000, right?”](assets/gem-shipping.en.webp)
@@ -37,7 +41,19 @@ Even when you don’t spell out every boundary case yourself, here is what happe
 | **2 · Coding agent** | Guided by `AGENTS.md`, writes the feature alongside core and boundary tests (`₩50,000`), then commits to Git. |
 | **3 · Fresh reviewer** | On high-risk changes or edits beyond the small-change threshold, **a separate session** runs the code in a disposable copy to catch holes the author missed. *(Skipped for small safe edits.)* |
 | **4 · Harness checks** | Runs tests and static rules outside the chat session. Any failed, skipped, or zero-test run blocks completion. |
-| **5 · Your call** | Review the pass report and open notes, then choose when to merge. |
+| **5 · Your call** | Review the pass report and open notes, then choose when to merge. *(By default, slices are tracked with tags on the current branch — create a feature branch first if you want a separate merge step.)* |
+
+### Three real bugs caught
+
+1. **Missed background jobs on shutdown**: a date-format mismatch in a Windows fallback query caused 4 running jobs to be skipped during cleanup — caught by isolated probe review.
+2. **Disabled defense shown as active**: even with bot defense turned off, the admin view showed it enabled and counted unblocked requests in ban stats — caught in the first chunk of a 4-minute `flow.py spot` run.
+3. **Two tests passing despite broken behavior**: a combo-score inflation bug and a dropped request on fast reload both slipped past existing tests until a fresh review session flagged them.
+
+### Four-box Result Card
+
+When `flow.py close` or a `flow.py spot` run with reviewable product files finishes, a one-screen summary (**what changed · verified/found · not verified · decision**) is emitted in the terminal and as an offline single-file HTML card (`reports/card.html`). The amber **Not verified** box is never left blank. *(If a `spot` range contains only excluded docs/config, it exits without creating a new card.)*
+
+![Four-box Result Card: what changed, found, not verified, and decision](assets/result-card.en.png)
 
 <details>
 <summary>See the full workflow and retry paths</summary>
@@ -51,7 +67,7 @@ Even when you don’t spell out every boundary case yourself, here is what happe
 Clone `tdd_agent_harness`, open it in your coding agent (Codex, Claude, Antigravity, etc.), and say one line *(register `/harness-new-repo` globally to run this from any folder)*:
 
 ```text
-Use this harness to create a new Python project at ../my-project (package my_project) and set up its environment.
+Use this harness to create a new Python project at ../my-project (package my_project), make the initial commit, and set up its environment.
 ```
 
 ![Gem holds up two folders. “Which one are you looking for?”](assets/gem-folders.en.webp)
@@ -95,8 +111,9 @@ source .venv/bin/activate
 
 </details>
 
-> [!NOTE]
-> **Optional isolated AI review**: fresh-session review (`--probe`) calls your local Codex CLI (`--agent claude` also requires the Claude CLI). Without it, required checks on small changes still work out of the box.
+> [!IMPORTANT]
+> **Codex CLI is effectively required**: isolated fresh-session review (`--probe`) and ad-hoc commit-range review (`flow.py spot`) run inside the local **Codex CLI** sandbox (pass `--agent claude` to have a Claude session review instead, using Codex CLI for sandbox isolation). Without Codex CLI, local automated gates (`flow.py verify`) still run regardless of change size, but large or risky edits cannot pass `flow.py close` without a review record.
+> To use another language (JS/TS, Go, Rust, Java, etc.) inside a newly created harness project, update `config/gates.toml` (human-owned config) to set `adapter = "generic"`, supply your test command and JUnit XML report path, and adjust Python-specific `G1`, `G7`, and JSON coverage entries *(static `G1` import graphs are not supported)*.
 
 ## 3. Your first feature
 
@@ -111,6 +128,14 @@ No task IDs or CLI scripts needed. Guided by `AGENTS.md`, your agent registers t
 ![Gem reads the report. “All checks passed. Your call on the merge.”](assets/gem-workflow.en.webp)
 
 If the review session requests changes, your agent fixes and logs pre-merge findings and moves straight to verification — no endless review loops.
+
+**To review today’s commits without registering a task**, just say:
+
+```text
+Review what I changed today.
+```
+
+`flow.py spot` excludes harness, docs, and lockfiles, prioritizes risk-sensitive paths (auth, upload, storage, delete, visibility, outbound calls) up to 3 chunks by default (expandable or uncapped via flags), and reports deferred items in the terminal (up to 20 file names) plus file, line, and chunk counts in the Result Card’s **Not verified** box.
 
 ### Six skills you’ll reach for as you go
 
@@ -128,7 +153,7 @@ If the review session requests changes, your agent fixes and logs pre-merge find
 <details>
 <summary><b>Real-world /harness-refactor results</b>　Before / After on 2 Python + JS projects</summary>
 
-Measured on two live Python + JS codebases using `/harness-refactor` (behavior 100% preserved, zero weakened tests or suppression comments).
+Measured on two live Python + JS codebases using `/harness-refactor` (existing unit test suites remained green; zero weakened tests or suppression comments).
 
 | Codebase & goal | Key metric | Before | After | Change |
 |:---|:---|---:|---:|:---|
@@ -142,7 +167,7 @@ Measured on two live Python + JS codebases using `/harness-refactor` (behavior 1
 <details>
 <summary><b>Curious what runs under the hood?</b>　4-file manual walkthrough, agent commands & gate list</summary>
 
-**① Register a unit of work (`slice`).** Save the shipping rule in `specs/shipping/spec.md` and append this entry to `config/slices.toml`:
+**① Register a unit of work (`slice`).** Slices default to tagging the current branch (`main`), so create a feature branch first if you want a separate merge step. Save the shipping rule in `specs/shipping/spec.md` and append this entry to `config/slices.toml`:
 
 ```toml
 [slice.WO-01]
@@ -196,6 +221,7 @@ git commit -m "Implement shipping fee and test threshold"
 |---|---|
 | Check active work / next step | `python harness/resume.py` · `python harness/step.py --slice WO-01` |
 | Isolated review (when needed) | `python harness/flow.py review --slice WO-01 --agent codex` |
+| Ad-hoc commit-range review | `python harness/flow.py spot --since <ref>` |
 | Run required gates | `python harness/flow.py verify --slice WO-01` |
 | Close the verified slice | `python harness/flow.py close --slice WO-01` |
 | Models / handoff helpers | `python adapters/tools/harness_models.py show` · `python adapters/tools/handoff.py make` |
@@ -226,7 +252,7 @@ Running agents across several projects at once? The board shows **what is moving
 Ask your agent *"open the board"* from `tdd_agent_harness`, or run:
 
 ```bash
-python -c "import sys; sys.path.insert(0, 'board'); import board; board.serve('.', open_browser=True)"
+python board/board.py
 ```
 
 <details>
@@ -255,13 +281,20 @@ In **Flow**, drag the timeline slider left to see exactly where a task bounced b
 <details>
 <summary>Upgrade an existing project</summary>
 
-Inside `my-project`, ask your agent *"preview upgrading the harness from upstream `core-v1.0`"*, or run:
+Inside `my-project`, ask your agent *"preview upgrading the harness from upstream `main`"*, inspect the plan, and approve before applying:
 
 ```bash
+# 1) Preview only (no file changes)
+python harness/upgrade.py --remote upstream --ref main --dry-run
+
+# 2) Apply after reviewing the preview
+python harness/upgrade.py --remote upstream --ref main
+
+# 3) Read-only update check (available after upgrading to main)
 python harness/upgrade.py --remote upstream --check
-python harness/upgrade.py --remote upstream --ref core-v1.0 --dry-run
-python harness/upgrade.py --remote upstream --ref core-v1.0
 ```
+
+*(Replace `main` with `core-v1.0` to pin to a specific release tag. `--check` was added after the `core-v1.0` tag.)*
 
 To get notified on new releases, enable **Watch → Custom → Releases** on GitHub.
 
@@ -273,4 +306,4 @@ To get notified on new releases, enable **Watch → Custom → Releases** on Git
 
 [HOW-IT-WORKS.md](HOW-IT-WORKS.md) (KO) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [Architecture](docs/architecture.md) · [Sync](docs/harness-sync.md) · [Threat Model](docs/threat-model.md)
 
-This public repository is a clean release mirror exported from the internal development repo after passing the 59-suite selftest (`python tests/selftest_runner.py`).
+This public repository is a clean release mirror exported from the internal development repo after passing the 62-suite selftest (`python tests/selftest_runner.py`).

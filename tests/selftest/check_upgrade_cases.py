@@ -198,7 +198,26 @@ def main() -> int:
         sh(up, "git", "tag", "-a", "core-v1.0", "-m", "release v1.0")
         rc_v10 = sh(p_chk, PY, "harness/upgrade.py", "--remote", "origin", "--check", check=False)
 
-        # 3) core-v1.2 와 core-v1.10 추가 + 소비 저장소 OWNED 더러움 상태에서도 읽기 전용으로 core-v1.10 선택
+        # 3) UPSTREAM 이 main HEAD 와 같고 core-v1.0 이 이전 태그인 경우 → 최신 상태(새 버전 오판 금지)
+        with (up / "templates" / "issue-log.md").open("a", encoding="utf-8") as f:
+            f.write("\n# post-v1.0\n")
+        sh(up, "git", "commit", "-qam", "upstream post-v1.0")
+        post_head = sh(up, "git", "rev-parse", "HEAD").stdout.strip()
+        (p_chk / "harness" / "UPSTREAM").write_text(post_head + "\n", encoding="utf-8", newline="\n")
+        sh(p_chk, "git", "add", "harness/UPSTREAM")
+        sh(p_chk, "git", "commit", "-qm", "upstream at post-v1.0 head")
+        rc_eq_main = sh(p_chk, PY, "harness/upgrade.py", "--remote", "origin", "--check", check=False)
+
+        # 4) 로컬 git 에 core-v1.0 이 UPSTREAM 의 조상이고 main 은 더 앞선 경우 → 최신 상태(core-v1.0 이후 커밋)
+        sh(p_chk, "git", "fetch", "-q", "origin", "main", "refs/tags/core-v1.0:refs/tags/core-v1.0")
+        if fetch_head.exists():
+            fetch_head.unlink()
+        with (up / "templates" / "issue-log.md").open("a", encoding="utf-8") as f:
+            f.write("\n# post-v1.0-further\n")
+        sh(up, "git", "commit", "-qam", "upstream post-v1.0 further")
+        rc_ahead = sh(p_chk, PY, "harness/upgrade.py", "--remote", "origin", "--check", check=False)
+
+        # 5) core-v1.2 와 core-v1.10 추가(로컬 git 객체 존재, FETCH_HEAD 없음, OWNED 더러움) → 새 버전 core-v1.10 선택
         with (up / "templates" / "issue-log.md").open("a", encoding="utf-8") as f:
             f.write("\n# v1.2\n")
         sh(up, "git", "commit", "-qam", "upstream v1.2")
@@ -207,28 +226,48 @@ def main() -> int:
             f.write("\n# v1.10\n")
         sh(up, "git", "commit", "-qam", "upstream v1.10")
         sh(up, "git", "tag", "-a", "core-v1.10", "-m", "release v1.10")
+        sh(p_chk, "git", "fetch", "-q", "origin", "refs/tags/core-v1.2:refs/tags/core-v1.2", "refs/tags/core-v1.10:refs/tags/core-v1.10")
+        if fetch_head.exists():
+            fetch_head.unlink()
         with (p_chk / "harness" / "flow.py").open("a", encoding="utf-8") as f:
             f.write("\n# local dirty\n")
         rc_v110 = sh(p_chk, PY, "harness/upgrade.py", "--remote", "origin", "--check", check=False)
-        still_old_rec = (p_chk / "harness" / "UPSTREAM").read_text(encoding="utf-8").strip() == up_head
-        no_fetch_head = not fetch_head.exists()
+        still_old_rec = (p_chk / "harness" / "UPSTREAM").read_text(encoding="utf-8").strip() == post_head
+        no_fetch_head_v110 = not fetch_head.exists()
 
-        # 4) 인증정보가 포함된 실패 URL 비밀 가림
+        # 6) 미수신(unfetched) core-v1.11 → 조상 관계 미확인: "새 버전" 단정 금지 + --dry-run 안내
+        with (up / "templates" / "issue-log.md").open("a", encoding="utf-8") as f:
+            f.write("\n# v1.11\n")
+        sh(up, "git", "commit", "-qam", "upstream v1.11")
+        sh(up, "git", "tag", "-a", "core-v1.11", "-m", "release v1.11")
+        rc_unknown = sh(p_chk, PY, "harness/upgrade.py", "--remote", "origin", "--check", check=False)
+        no_fetch_head = not fetch_head.exists()
+        still_old_rec_final = (p_chk / "harness" / "UPSTREAM").read_text(encoding="utf-8").strip() == post_head
+
+        # 7) 인증정보가 포함된 실패 URL 비밀 가림
         bad_chk = "https://user:SECRET_CHK_1@127.0.0.1:1/nonexistent.git?token=SECRET_CHK_2"
         rc_bad = sh(p_chk, PY, "harness/upgrade.py", "--remote", bad_chk, "--check", check=False)
         bad_out = rc_bad.stdout + rc_bad.stderr
 
         results.append((
-            "UP-CHECK --check 읽기 전용 버전 확인(주석 태그 · 숫자 정렬 1.10>1.2 · 브랜치 · 비밀 가림)",
+            "UP-CHECK --check 읽기 전용 버전 확인(주석 태그 · main HEAD 일치 · 이후 커밋 · 숫자 정렬 1.10>1.2 · 선후 미확인 · 비밀 가림)",
             rc_branch.returncode == 0 and "최신 상태입니다: main" in rc_branch.stdout
             and rc_v10.returncode == 0 and "최신 버전입니다: core-v1.0" in rc_v10.stdout
+            and rc_eq_main.returncode == 0 and "최신 상태입니다" in rc_eq_main.stdout and "새 버전이 있습니다" not in rc_eq_main.stdout
+            and rc_ahead.returncode == 0 and "최신 상태입니다" in rc_ahead.stdout and "이후 커밋" in rc_ahead.stdout
+            and "새 버전이 있습니다" not in rc_ahead.stdout
             and rc_v110.returncode == 0 and "새 버전이 있습니다: core-v1.10" in rc_v110.stdout
             and "--ref core-v1.10 --dry-run" in rc_v110.stdout
-            and still_old_rec and no_fetch_head
+            and still_old_rec and no_fetch_head_v110
+            and rc_unknown.returncode == 0 and "새 버전이 있습니다" not in rc_unknown.stdout
+            and "core-v1.11" in rc_unknown.stdout and "다릅니다" in rc_unknown.stdout
+            and "--ref core-v1.11 --dry-run" in rc_unknown.stdout
+            and no_fetch_head and still_old_rec_final
             and rc_bad.returncode != 0 and "SECRET_CHK_1" not in bad_out and "SECRET_CHK_2" not in bad_out
             and "<지정 원격>" in bad_out,
-            f"br={rc_branch.returncode}/{rc_branch.stdout.strip()!r} v10={rc_v10.stdout.strip()!r} "
-            f"v110={rc_v110.stdout.strip()!r} old_rec={still_old_rec} no_fh={no_fetch_head} bad={bad_out[-120:]!r}",
+            f"br={rc_branch.stdout.strip()!r} v10={rc_v10.stdout.strip()!r} eq={rc_eq_main.stdout.strip()!r} "
+            f"ahead={rc_ahead.stdout.strip()!r} v110={rc_v110.stdout.strip()!r} unk={rc_unknown.stdout.strip()!r} "
+            f"old={still_old_rec}/{still_old_rec_final} no_fh={no_fetch_head_v110}/{no_fetch_head} bad={bad_out[-120:]!r}",
         ))
     except subprocess.CalledProcessError as e:
         results.append(("실행 실패", False, f"{e.cmd} {e.stderr[-200:]}"))
